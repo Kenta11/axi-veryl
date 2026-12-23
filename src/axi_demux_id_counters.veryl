@@ -1,0 +1,124 @@
+// Copyright (c) 2019 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Michael Rogenmoser <michaero@iis.ee.ethz.ch>
+// - Thomas Benz <tbenz@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_demux_id_counters.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_demux_id_counters #(
+    param AxiIdBits        : u32  = 2    ,
+    param CounterWidth     : u32  = 4    ,
+    param mst_port_select_t: type = logic,
+) (
+    clk_i                       : input  clock                       ,
+    rst_ni                      : input  reset                       ,
+    lookup_axi_id_i             : input  logic            <AxiIdBits>,
+    lookup_mst_select_o         : output mst_port_select_t           ,
+    lookup_mst_select_occupied_o: output logic                       ,
+    full_o                      : output logic                       ,
+    push_axi_id_i               : input  logic            <AxiIdBits>,
+    push_mst_select_i           : input  mst_port_select_t           ,
+    push_i                      : input  logic                       ,
+    inject_axi_id_i             : input  logic            <AxiIdBits>,
+    inject_i                    : input  logic                       ,
+    pop_axi_id_i                : input  logic            <AxiIdBits>,
+    pop_i                       : input  logic                       ,
+    any_outstanding_trx_o       : output logic                       ,
+) {
+    const NoCounters: u32                 = 2 ** AxiIdBits;
+    type cnt_t      = logic<CounterWidth>;
+
+    var mst_select_q: mst_port_select_t<NoCounters>;
+
+    var push_en  : logic<NoCounters>;
+    var inject_en: logic<NoCounters>;
+    var pop_en   : logic<NoCounters>;
+    var occupied : logic<NoCounters>;
+    var cnt_full : logic<NoCounters>;
+
+    assign lookup_mst_select_o          = mst_select_q[lookup_axi_id_i];
+    assign lookup_mst_select_occupied_o = occupied[lookup_axi_id_i];
+    assign push_en                      = if (push_i) ? (1 << push_axi_id_i) : '0;
+    assign inject_en                    = if (inject_i) ? (1 << inject_axi_id_i) : '0;
+    assign pop_en                       = if (pop_i) ? (1 << pop_axi_id_i) : '0;
+    assign full_o                       = |cnt_full;
+    assign any_outstanding_trx_o        = |occupied;
+
+    for i in 0..NoCounters :gen_counters {
+        var cnt_en   : logic;
+        var cnt_down : logic;
+        var overflow : logic;
+        var cnt_delta: cnt_t;
+        var in_flight: cnt_t;
+        always_comb {
+            case {push_en[i], inject_en[i], pop_en[i]} {
+                3'b001: {
+                    cnt_en    = 1'b1;
+                    cnt_down  = 1'b1;
+                    cnt_delta = 1 as cnt_t;
+                }
+                3'b010: {
+                    cnt_en    = 1'b1;
+                    cnt_down  = 1'b0;
+                    cnt_delta = 1 as cnt_t;
+                }
+                3'b100: {
+                    cnt_en    = 1'b1;
+                    cnt_down  = 1'b0;
+                    cnt_delta = 1 as cnt_t;
+                }
+                3'b110: {
+                    cnt_en    = 1'b1;
+                    cnt_down  = 1'b0;
+                    cnt_delta = 2 as cnt_t;
+                }
+                3'b111: {
+                    cnt_en    = 1'b1;
+                    cnt_down  = 1'b0;
+                    cnt_delta = 1 as cnt_t;
+                }
+                default: {
+                    cnt_en    = 1'b0;
+                    cnt_down  = 1'b0;
+                    cnt_delta = 0 as cnt_t;
+                }
+            }
+        }
+
+        inst i_in_flight_cnt: common_cells::cc_delta_counter #(
+            Width         : CounterWidth,
+            StickyOverflow: 1'b0        ,
+        ) (
+            clk_i     : clk_i    ,
+            rst_ni    : rst_ni   ,
+            clr_i     : 1'b0     ,
+            en_i      : cnt_en   ,
+            load_i    : 1'b0     ,
+            down_i    : cnt_down ,
+            delta_i   : cnt_delta,
+            d_i       : '0       ,
+            q_o       : in_flight,
+            overflow_o: overflow ,
+        );
+        assign occupied[i] = |in_flight;
+        assign cnt_full[i] = overflow | (&in_flight);
+
+        always_ff (clk_i, rst_ni) {
+            if_reset {
+                mst_select_q[i] = '0;
+            } else if push_en[i] {
+                mst_select_q[i] = push_mst_select_i;
+            }
+        }
+    }
+}

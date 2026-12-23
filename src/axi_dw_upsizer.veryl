@@ -1,0 +1,689 @@
+// Copyright 2020 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Matheus Cavalcante <matheusd@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_dw_upsizer.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_dw_upsizer #(
+    param AxiMaxReads        : u32  = 1                         ,
+    param AxiSlvPortDataWidth: u32  = 8                         ,
+    param AxiMstPortDataWidth: u32  = 8                         ,
+    param AxiAddrWidth       : u32  = 1                         ,
+    param AxiIdWidth         : u32  = 1                         ,
+    param aw_chan_t          : type = axi_default_pkg::aw_chan_t,
+    param mst_w_chan_t       : type = axi_default_pkg::w_chan_t ,
+    param slv_w_chan_t       : type = axi_default_pkg::w_chan_t ,
+    param b_chan_t           : type = axi_default_pkg::b_chan_t ,
+    param ar_chan_t          : type = axi_default_pkg::ar_chan_t,
+    param mst_r_chan_t       : type = axi_default_pkg::r_chan_t ,
+    param slv_r_chan_t       : type = axi_default_pkg::r_chan_t ,
+    param axi_mst_req_t      : type = axi_default_pkg::req_t    ,
+    param axi_mst_resp_t     : type = axi_default_pkg::rsp_t    ,
+    param axi_slv_req_t      : type = axi_default_pkg::req_t    ,
+    param axi_slv_resp_t     : type = axi_default_pkg::rsp_t    ,
+) (
+    clk_i     : input  clock         ,
+    rst_ni    : input  reset         ,
+    slv_req_i : input  axi_slv_req_t ,
+    slv_resp_o: output axi_slv_resp_t,
+    mst_req_o : output axi_mst_req_t ,
+    mst_resp_i: input  axi_mst_resp_t,
+) {
+    import axi_pkg::aligned_addr;
+    import axi_pkg::beat_addr;
+    import axi_pkg::modifiable;
+
+    import common_cells::cc_pkg::idx_width;
+
+    const TranIdWidth: u32                = if AxiMaxReads >: 1 ? $clog2(AxiMaxReads) : 1;
+    type tran_id_t   = logic<TranIdWidth>;
+
+    const AxiSlvPortStrbWidth: u32 = AxiSlvPortDataWidth / 8;
+    const AxiMstPortStrbWidth: u32 = AxiMstPortDataWidth / 8;
+
+    const AxiSlvPortMaxSize: u32 = $clog2(AxiSlvPortStrbWidth);
+    const AxiMstPortMaxSize: u32 = $clog2(AxiMstPortStrbWidth);
+
+    type mst_data_t = logic<AxiMstPortStrbWidth, 8>;
+    type slv_data_t = logic<AxiSlvPortStrbWidth, 8>;
+
+    type addr_t = logic<AxiAddrWidth>;
+
+    type id_t = logic<AxiIdWidth>;
+
+    type burst_len_t = logic<$clog2(AxiMstPortStrbWidth / AxiSlvPortStrbWidth) + 8>;
+
+    var mst_req : axi_mst_req_t ;
+    var mst_resp: axi_mst_resp_t;
+
+    var slv_r_tran      : slv_r_chan_t<AxiMaxReads>;
+    var slv_r_valid_tran: logic       <AxiMaxReads>;
+    var slv_r_ready_tran: logic       <AxiMaxReads>;
+
+    inst i_slv_r_arb: common_cells::cc_rr_arb_tree #(
+        NumIn    : AxiMaxReads ,
+        data_t   : slv_r_chan_t,
+        AxiVldRdy: 1'b1        ,
+        ExtPrio  : 1'b0        ,
+        LockIn   : 1'b1        ,
+    ) (
+        clk_i : clk_i             ,
+        rst_ni: rst_ni            ,
+        clr_i : 1'b0              ,
+        rr_i  : '0                ,
+        req_i : slv_r_valid_tran  ,
+        gnt_o : slv_r_ready_tran  ,
+        data_i: slv_r_tran        ,
+        gnt_i : slv_req_i.r_ready ,
+        req_o : slv_resp_o.r_valid,
+        data_o: slv_resp_o.r      ,
+        idx_o : _                 ,
+    );
+
+    var mst_r_ready_tran: logic<AxiMaxReads>;
+    assign mst_req.r_ready = |mst_r_ready_tran;
+
+    var arb_slv_ar_id      : id_t              ;
+    var arb_slv_ar_req     : logic             ;
+    var arb_slv_ar_gnt     : logic             ;
+    var arb_slv_ar_gnt_tran: logic<AxiMaxReads>;
+
+    var inject_aw_into_ar    : logic;
+    var inject_aw_into_ar_req: logic;
+    var inject_aw_into_ar_gnt: logic;
+
+    assign arb_slv_ar_gnt = |arb_slv_ar_gnt_tran;
+
+    inst i_slv_ar_arb: common_cells::cc_rr_arb_tree #(
+        NumIn    : 2         ,
+        DataWidth: AxiIdWidth,
+        ExtPrio  : 1'b0      ,
+        AxiVldRdy: 1'b1      ,
+        LockIn   : 1'b0      ,
+    ) (
+        clk_i : clk_i                                       ,
+        rst_ni: rst_ni                                      ,
+        clr_i : 1'b0                                        ,
+        rr_i  : '0                                          ,
+        req_i : {inject_aw_into_ar_req, slv_req_i.ar_valid},
+        gnt_o : {inject_aw_into_ar_gnt, slv_resp_o.ar_ready},
+        data_i: {slv_req_i.aw.id, slv_req_i.ar.id},
+        req_o : arb_slv_ar_req                              ,
+        gnt_i : arb_slv_ar_gnt                              ,
+        data_o: arb_slv_ar_id                               ,
+        idx_o : inject_aw_into_ar                           ,
+    );
+
+    var mst_ar_tran      : ar_chan_t<AxiMaxReads>;
+    var mst_ar_id        : id_t     <AxiMaxReads>;
+    var mst_ar_valid_tran: logic    <AxiMaxReads>;
+    var mst_ar_ready_tran: logic    <AxiMaxReads>;
+    var mst_req_idx      : tran_id_t             ;
+
+    inst i_mst_ar_arb: common_cells::cc_rr_arb_tree #(
+        NumIn    : AxiMaxReads,
+        data_t   : ar_chan_t  ,
+        AxiVldRdy: 1'b1       ,
+        ExtPrio  : 1'b0       ,
+        LockIn   : 1'b1       ,
+    ) (
+        clk_i : clk_i            ,
+        rst_ni: rst_ni           ,
+        clr_i : 1'b0             ,
+        rr_i  : '0               ,
+        req_i : mst_ar_valid_tran,
+        gnt_o : mst_ar_ready_tran,
+        data_i: mst_ar_tran      ,
+        gnt_i : mst_resp.ar_ready,
+        req_o : mst_req.ar_valid ,
+        data_o: mst_req.ar       ,
+        idx_o : mst_req_idx      ,
+    );
+
+    var axi_err_req : axi_mst_req_t ;
+    var axi_err_resp: axi_mst_resp_t;
+
+    inst i_axi_err_slv: axi_err_slv #(
+        AxiIdWidth: AxiIdWidth          ,
+        Resp      : axi_pkg::RESP_SLVERR,
+        axi_req_t : axi_mst_req_t       ,
+        axi_resp_t: axi_mst_resp_t      ,
+    ) (
+        clk_i     : clk_i       ,
+        rst_ni    : rst_ni      ,
+        slv_req_i : axi_err_req ,
+        slv_resp_o: axi_err_resp,
+    );
+
+    var mst_req_ar_err: logic<AxiMaxReads>;
+    var mst_req_aw_err: logic             ;
+
+    inst i_axi_demux: axi_demux #(
+        AxiIdWidth : AxiIdWidth    ,
+        AxiLookBits: AxiIdWidth    ,
+        aw_chan_t  : aw_chan_t     ,
+        w_chan_t   : mst_w_chan_t  ,
+        b_chan_t   : b_chan_t      ,
+        ar_chan_t  : ar_chan_t     ,
+        r_chan_t   : mst_r_chan_t  ,
+        axi_req_t  : axi_mst_req_t ,
+        axi_resp_t : axi_mst_resp_t,
+        NoMstPorts : 2             ,
+        MaxTrans   : AxiMaxReads   ,
+        SpillAw    : 1'b1          ,
+    ) (
+        clk_i          : clk_i                      ,
+        rst_ni         : rst_ni                     ,
+        mst_reqs_o     : {axi_err_req, mst_req_o},
+        mst_resps_i    : {axi_err_resp, mst_resp_i},
+        slv_ar_select_i: mst_req_ar_err[mst_req_idx],
+        slv_aw_select_i: mst_req_aw_err             ,
+        slv_req_i      : mst_req                    ,
+        slv_resp_o     : mst_resp                   ,
+    );
+
+    enum r_state_e: logic<2> {
+        R_IDLE,
+        R_INJECT_AW,
+        R_PASSTHROUGH,
+        R_INCR_UPSIZE,
+    }
+
+    struct w_req_t {
+        aw            : aw_chan_t      ,
+        aw_valid      : logic          ,
+        aw_throw_error: logic          ,
+        w             : mst_w_chan_t   ,
+        w_valid       : logic          ,
+        burst_len     : axi_pkg::len_t ,
+        orig_aw_size  : axi_pkg::size_t,
+    }
+
+    var w_req_d: w_req_t;
+    var w_req_q: w_req_t;
+
+    var idle_read_upsizer: logic    <AxiMaxReads>;
+    var idx_ar_upsizer   : tran_id_t             ;
+
+    var idx_idle_upsizer: tran_id_t;
+    inst i_idle_lzc: common_cells::cc_lzc #(
+        Width: AxiMaxReads                                            ,
+        Mode : common_cells::cc_pkg::lzc_mode_e::LZC_TRAILING_ZERO_CNT,
+    ) (
+        in_i   : idle_read_upsizer,
+        cnt_o  : idx_idle_upsizer ,
+        empty_o: _                ,
+    );
+
+    var id_clash_upsizer    : logic    <AxiMaxReads>;
+    var idx_id_clash_upsizer: tran_id_t             ;
+    for t in 0..AxiMaxReads :gen_id_clash {
+        assign id_clash_upsizer[t] = arb_slv_ar_id == mst_ar_id[t] && !idle_read_upsizer[t];
+    }
+
+    inst i_id_clash_onehot_to_bin: common_cells::cc_onehot_to_bin #(
+        OnehotWidth: AxiMaxReads,
+    ) (
+        onehot_i: id_clash_upsizer    ,
+        bin_o   : idx_id_clash_upsizer,
+    );
+
+    assign idx_ar_upsizer = if (|id_clash_upsizer) ? idx_id_clash_upsizer : idx_idle_upsizer;
+
+    var r_upsizer_valid: logic    ;
+    var idx_r_upsizer  : tran_id_t;
+
+    var rid_upsizer_match: logic<AxiMaxReads>;
+
+    assign r_upsizer_valid = |rid_upsizer_match;
+
+    for t in 0..AxiMaxReads :gen_rid_match {
+        assign rid_upsizer_match[t] = (mst_resp.r.id == mst_ar_id[t]) && !idle_read_upsizer[t];
+    }
+
+    inst i_rid_upsizer_lzc: common_cells::cc_onehot_to_bin #(
+        OnehotWidth: AxiMaxReads,
+    ) (
+        onehot_i: rid_upsizer_match,
+        bin_o   : idx_r_upsizer    ,
+    );
+
+    struct r_req_t {
+        ar            : ar_chan_t      ,
+        ar_valid      : logic          ,
+        ar_throw_error: logic          ,
+        burst_len     : axi_pkg::len_t ,
+        orig_ar_size  : axi_pkg::size_t,
+    }
+
+    for t in 0..AxiMaxReads :gen_read_upsizer {
+        var r_state_d: r_state_e;
+        var r_state_q: r_state_e;
+        var r_req_d  : r_req_t  ;
+        var r_req_q  : r_req_t  ;
+
+        assign idle_read_upsizer[t] = (r_state_q == r_state_e::R_IDLE) || (r_state_q == r_state_e::R_INJECT_AW);
+
+        var r_data: slv_data_t;
+
+        always_comb {
+            var start_addr     : addr_t                                ;
+            var end_addr       : addr_t                                ;
+            var mst_port_offset: logic <idx_width(AxiMstPortStrbWidth)>;
+            var slv_port_offset: logic <idx_width(AxiSlvPortStrbWidth)>;
+
+            r_state_d = r_state_q;
+            r_req_d   = r_req_q;
+
+            mst_ar_tran[t]       = r_req_q.ar;
+            mst_ar_id[t]         = r_req_q.ar.id;
+            mst_ar_valid_tran[t] = r_req_q.ar_valid;
+
+            mst_req_ar_err[t] = r_req_q.ar_throw_error;
+
+            slv_r_tran[t]      = '0;
+            slv_r_tran[t].id   = mst_resp.r.id;
+            slv_r_tran[t].resp = mst_resp.r.resp;
+            slv_r_tran[t].user = mst_resp.r.user;
+
+            arb_slv_ar_gnt_tran[t] = 1'b0;
+
+            mst_r_ready_tran[t] = 1'b0;
+            slv_r_valid_tran[t] = 1'b0;
+
+            if mst_ar_valid_tran[t] && mst_ar_ready_tran[t] {
+                r_req_d.ar_valid       = 1'b0;
+                r_req_d.ar_throw_error = 1'b0;
+            }
+
+            r_data = '0;
+
+            case r_state_q {
+                r_state_e::R_IDLE: {
+                    r_req_d.ar = '0;
+
+                    if arb_slv_ar_req && (idx_ar_upsizer == t) {
+                        arb_slv_ar_gnt_tran[t] = 1'b1;
+
+                        if inject_aw_into_ar {
+                            r_state_d = r_state_e::R_INJECT_AW;
+                        } else {
+                            r_state_d = r_state_e::R_PASSTHROUGH;
+
+                            r_req_d.ar           = slv_req_i.ar;
+                            r_req_d.ar_valid     = 1'b1;
+                            r_req_d.burst_len    = slv_req_i.ar.len;
+                            r_req_d.orig_ar_size = slv_req_i.ar.size;
+
+                            case r_req_d.ar.burst {
+                                axi_pkg::BURST_INCR: {
+                                    if modifiable(r_req_d.ar.cache) {
+                                        if r_req_d.ar.len != '0 {
+                                            start_addr      = aligned_addr(r_req_d.ar.addr, AxiMstPortMaxSize);
+                                            end_addr        = aligned_addr(
+                                                beat_addr(
+                                                    r_req_d.ar.addr,
+                                                    r_req_d.orig_ar_size,
+                                                    r_req_d.burst_len,
+                                                    r_req_d.ar.burst,
+                                                    r_req_d.burst_len,
+                                                ),
+                                                AxiMstPortMaxSize,
+                                            );
+                                            r_req_d.ar.len  = (end_addr - start_addr) >> AxiMstPortMaxSize;
+                                            r_req_d.ar.size = AxiMstPortMaxSize;
+                                            r_state_d       = r_state_e::R_INCR_UPSIZE;
+                                        }
+                                    }
+                                }
+
+                                axi_pkg::BURST_FIXED: {
+                                    r_state_d = r_state_e::R_PASSTHROUGH;
+                                }
+
+                                axi_pkg::BURST_WRAP: {
+                                    r_state_d              = r_state_e::R_PASSTHROUGH;
+                                    r_req_d.ar_throw_error = 1'b1;
+
+                                    if r_req_d.ar.len == '0 {
+                                        r_req_d.ar_throw_error = 1'b0;
+                                    }
+                                }
+
+                                default: {}
+                            }
+                        }
+                    }
+                }
+
+                r_state_e::R_INJECT_AW: {
+                    r_req_d.ar.id        = w_req_q.aw.id;
+                    r_req_d.ar.addr      = w_req_q.aw.addr;
+                    r_req_d.ar.size      = w_req_q.orig_aw_size;
+                    r_req_d.ar.burst     = w_req_q.aw.burst;
+                    r_req_d.ar.len       = w_req_q.burst_len;
+                    r_req_d.ar.lock      = w_req_q.aw.lock;
+                    r_req_d.ar.cache     = w_req_q.aw.cache;
+                    r_req_d.ar.prot      = w_req_q.aw.prot;
+                    r_req_d.ar.qos       = w_req_q.aw.qos;
+                    r_req_d.ar.region    = w_req_q.aw.region;
+                    r_req_d.ar.user      = w_req_q.aw.user;
+                    r_req_d.ar_valid     = 1'b0;
+                    r_req_d.burst_len    = w_req_q.burst_len;
+                    r_req_d.orig_ar_size = w_req_q.orig_aw_size;
+
+                    r_state_d = r_state_e::R_PASSTHROUGH;
+
+                    case r_req_d.ar.burst {
+                        axi_pkg::BURST_INCR: {
+                            if modifiable(r_req_d.ar.cache) {
+                                if r_req_d.ar.len != '0 {
+                                    start_addr      = aligned_addr(r_req_d.ar.addr, AxiMstPortMaxSize);
+                                    end_addr        = aligned_addr(
+                                        beat_addr(
+                                            r_req_d.ar.addr,
+                                            r_req_d.orig_ar_size,
+                                            r_req_d.burst_len,
+                                            r_req_d.ar.burst,
+                                            r_req_d.burst_len,
+                                        ),
+                                        AxiMstPortMaxSize,
+                                    );
+                                    r_req_d.ar.len  = (end_addr - start_addr) >> AxiMstPortMaxSize;
+                                    r_req_d.ar.size = AxiMstPortMaxSize;
+                                    r_state_d       = r_state_e::R_INCR_UPSIZE;
+                                }
+                            }
+                        }
+
+                        axi_pkg::BURST_FIXED: {
+                            r_state_d = r_state_e::R_PASSTHROUGH;
+                        }
+
+                        axi_pkg::BURST_WRAP: {
+                            r_state_d              = r_state_e::R_PASSTHROUGH;
+                            r_req_d.ar_throw_error = 1'b1;
+
+                            if r_req_d.ar.len == '0 {
+                                r_req_d.ar_throw_error = 1'b0;
+                            }
+                        }
+
+                        default: {}
+                    }
+                }
+
+                r_state_e::R_PASSTHROUGH, r_state_e::R_INCR_UPSIZE: {
+                    if !r_req_q.ar_valid {
+                        if mst_resp.r_valid && (idx_r_upsizer == t) && r_upsizer_valid {
+                            mst_port_offset = if AxiMstPortStrbWidth == 1 ?
+                                '0
+                            :
+                                r_req_q.ar.addr[idx_width(AxiMstPortStrbWidth) - 1:0]
+                            ;
+                            slv_port_offset = if AxiSlvPortStrbWidth == 1 ?
+                                '0
+                            :
+                                r_req_q.ar.addr[idx_width(AxiSlvPortStrbWidth) - 1:0]
+                            ;
+
+                            slv_r_valid_tran[t] = 1'b1;
+                            slv_r_tran[t].last  = mst_resp.r.last && (r_req_q.burst_len == 0);
+
+                            for b in 0..AxiMstPortStrbWidth {
+                                if (b >= mst_port_offset) && (b - mst_port_offset <: (1 << r_req_q.orig_ar_size))
+                                    && (b + slv_port_offset - mst_port_offset <: AxiSlvPortStrbWidth) {
+                                    r_data[b + slv_port_offset - mst_port_offset] = mst_resp.r.data[8 * b+:8];
+                                }
+                            }
+                            slv_r_tran[t].data = r_data;
+
+                            if slv_r_ready_tran[t] {
+                                r_req_d.burst_len = r_req_q.burst_len - 1;
+
+                                case r_req_q.ar.burst {
+                                    axi_pkg::BURST_INCR: {
+                                        r_req_d.ar.addr = aligned_addr(r_req_q.ar.addr, r_req_q.orig_ar_size)
+                                            + (1 << r_req_q.orig_ar_size);
+                                    }
+                                    axi_pkg::BURST_FIXED: {
+                                        r_req_d.ar.addr = r_req_q.ar.addr;
+                                    }
+                                    default: {}
+                                }
+
+                                case r_state_q {
+                                    r_state_e::R_PASSTHROUGH: mst_r_ready_tran[t] = 1'b1;
+
+                                    r_state_e::R_INCR_UPSIZE: {
+                                        if r_req_q.burst_len == 0
+                                            || (aligned_addr(r_req_d.ar.addr, AxiMstPortMaxSize)
+                                                != aligned_addr(r_req_q.ar.addr, AxiMstPortMaxSize)) {
+                                            mst_r_ready_tran[t] = 1'b1;
+                                        }
+                                    }
+
+                                    default: {}
+                                }
+
+                                if r_req_q.burst_len == '0 {
+                                    r_state_d = r_state_e::R_IDLE;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                default: {}
+            }
+        }
+
+        always_ff (clk_i, rst_ni) {
+            if_reset {
+                r_state_q = r_state_e::R_IDLE;
+                r_req_q   = '0;
+            } else {
+                r_state_q = r_state_d;
+                r_req_q   = r_req_d;
+            }
+        }
+    }
+
+    enum w_state_e: logic<2> {
+        W_IDLE,
+        W_PASSTHROUGH,
+        W_INCR_UPSIZE,
+    }
+
+    var w_state_d: w_state_e;
+    var w_state_q: w_state_e;
+
+    var w_data: mst_data_t;
+
+    always_comb {
+        var mst_port_offset: addr_t;
+        var slv_port_offset: addr_t;
+        var start_addr     : addr_t;
+        var end_addr       : addr_t;
+
+        inject_aw_into_ar_req = 1'b0;
+
+        w_state_d = w_state_q;
+        w_req_d   = w_req_q;
+
+        mst_req.aw          = w_req_q.aw;
+        mst_req.aw_valid    = w_req_q.aw_valid;
+        slv_resp_o.aw_ready = '0;
+
+        mst_req_aw_err = w_req_q.aw_throw_error;
+
+        mst_req.w          = w_req_q.w;
+        mst_req.w_valid    = w_req_q.w_valid;
+        slv_resp_o.w_ready = '0;
+
+        w_data = w_req_q.w.data;
+
+        slv_resp_o.b       = mst_resp.b;
+        slv_resp_o.b_valid = mst_resp.b_valid;
+        mst_req.b_ready    = slv_req_i.b_ready;
+
+        if mst_req.aw_valid && mst_resp.aw_ready {
+            w_req_d.aw_valid       = 1'b0;
+            w_req_d.aw_throw_error = 1'b0;
+        }
+
+        case w_state_q {
+            w_state_e::W_PASSTHROUGH, w_state_e::W_INCR_UPSIZE: {
+                if mst_req.w_valid && mst_resp.w_ready {
+                    w_data          = '0;
+                    w_req_d.w       = '0;
+                    w_req_d.w_valid = 1'b0;
+                }
+
+                if !w_req_q.aw_valid {
+                    slv_resp_o.w_ready = ~mst_req.w_valid || mst_resp.w_ready;
+
+                    if slv_req_i.w_valid && slv_resp_o.w_ready {
+                        mst_port_offset = if AxiMstPortStrbWidth == 1 ?
+                            '0
+                        :
+                            w_req_q.aw.addr[idx_width(AxiMstPortStrbWidth) - 1:0]
+                        ;
+                        slv_port_offset = if AxiSlvPortStrbWidth == 1 ?
+                            '0
+                        :
+                            w_req_q.aw.addr[idx_width(AxiSlvPortStrbWidth) - 1:0]
+                        ;
+
+                        for b in 0..AxiMstPortStrbWidth {
+                            if (b >= mst_port_offset) && (b - mst_port_offset <: (1 << w_req_q.orig_aw_size))
+                                && (b + slv_port_offset - mst_port_offset <: AxiSlvPortStrbWidth) {
+                                w_data[b]         = slv_req_i.w.data[8 * (b + slv_port_offset - mst_port_offset)+:8];
+                                w_req_d.w.strb[b] = slv_req_i.w.strb[b + slv_port_offset - mst_port_offset];
+                            }
+                        }
+
+                        w_req_d.burst_len = w_req_q.burst_len - 1;
+                        w_req_d.w.data    = w_data;
+                        w_req_d.w.last    = (w_req_q.burst_len == 0);
+                        w_req_d.w.user    = slv_req_i.w.user;
+
+                        case w_req_q.aw.burst {
+                            axi_pkg::BURST_INCR: {
+                                w_req_d.aw.addr = aligned_addr(w_req_q.aw.addr, w_req_q.orig_aw_size)
+                                    + (1 << w_req_q.orig_aw_size);
+                            }
+                            axi_pkg::BURST_FIXED: {
+                                w_req_d.aw.addr = w_req_q.aw.addr;
+                            }
+                            default: {}
+                        }
+
+                        case w_state_q {
+                            w_state_e::W_PASSTHROUGH: w_req_d.w_valid = 1'b1;
+
+                            w_state_e::W_INCR_UPSIZE: {
+                                if w_req_q.burst_len == 0
+                                    || (aligned_addr(w_req_d.aw.addr, AxiMstPortMaxSize)
+                                        != aligned_addr(w_req_q.aw.addr, AxiMstPortMaxSize)) {
+                                    w_req_d.w_valid = 1'b1;
+                                }
+                            }
+                            default: {}
+                        }
+                    }
+                }
+
+                if mst_req.w_valid && mst_resp.w_ready {
+                    if w_req_q.burst_len == '1 {
+                        slv_resp_o.w_ready = 1'b0;
+                        w_state_d          = w_state_e::W_IDLE;
+                    }
+                }
+            }
+            default: {}
+        }
+
+        if w_state_d == w_state_e::W_IDLE {
+            w_req_d.aw             = '0;
+            w_req_d.aw_valid       = 1'b0;
+            w_req_d.aw_throw_error = 1'b0;
+            w_req_d.w              = '0;
+            w_req_d.w_valid        = 1'b0;
+
+            if slv_req_i.aw_valid && slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] {
+                inject_aw_into_ar_req = 1'b1;
+                slv_resp_o.aw_ready   = inject_aw_into_ar_gnt;
+            } else {
+                slv_resp_o.aw_ready = 1'b1;
+            }
+
+            if slv_req_i.aw_valid & slv_resp_o.aw_ready {
+                w_state_d = w_state_e::W_PASSTHROUGH;
+
+                w_req_d.aw       = slv_req_i.aw;
+                w_req_d.aw_valid = 1'b1;
+
+                w_req_d.burst_len    = slv_req_i.aw.len;
+                w_req_d.orig_aw_size = slv_req_i.aw.size;
+
+                case slv_req_i.aw.burst {
+                    axi_pkg::BURST_INCR: {
+                        if modifiable(slv_req_i.aw.cache) {
+                            if slv_req_i.aw.len != '0 {
+                                start_addr = aligned_addr(slv_req_i.aw.addr, AxiMstPortMaxSize);
+                                end_addr   = aligned_addr(
+                                    beat_addr(
+                                        slv_req_i.aw.addr,
+                                        slv_req_i.aw.size,
+                                        slv_req_i.aw.len,
+                                        slv_req_i.aw.burst,
+                                        slv_req_i.aw.len,
+                                    ),
+                                    AxiMstPortMaxSize,
+                                );
+
+                                w_req_d.aw.len  = (end_addr - start_addr) >> AxiMstPortMaxSize;
+                                w_req_d.aw.size = AxiMstPortMaxSize;
+                                w_state_d       = w_state_e::W_INCR_UPSIZE;
+                            }
+                        }
+                    }
+
+                    axi_pkg::BURST_FIXED: {
+                        w_state_d = w_state_e::W_PASSTHROUGH;
+                    }
+
+                    axi_pkg::BURST_WRAP: {
+                        w_state_d              = w_state_e::W_PASSTHROUGH;
+                        w_req_d.aw_throw_error = 1'b1;
+
+                        if slv_req_i.aw.len == '0 {
+                            w_req_d.aw_throw_error = 1'b0;
+                        }
+                    }
+
+                    default: {}
+                }
+            }
+        }
+    }
+
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            w_state_q = w_state_e::W_IDLE;
+            w_req_q   = '0;
+        } else {
+            w_state_q = w_state_d;
+            w_req_q   = w_req_d;
+        }
+    }
+}

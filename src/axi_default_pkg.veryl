@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: SHL-0.51
+
+package axi_default_pkg {
+    type addr_t = logic<64>;
+    type id_t   = logic<4> ;
+    type data_t = logic<64>;
+    type strb_t = logic<8> ;
+    type user_t = logic<1> ;
+
+    struct aw_chan_t {
+        id    : id_t             ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        atop  : axi_pkg::atop_t  ,
+        user  : user_t           ,
+    }
+
+    struct w_chan_t {
+        data: data_t,
+        strb: strb_t,
+        last: logic ,
+        user: user_t,
+    }
+
+    struct b_chan_t {
+        id  : id_t           ,
+        resp: axi_pkg::resp_t,
+        user: user_t         ,
+    }
+
+    struct ar_chan_t {
+        id    : id_t             ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        user  : user_t           ,
+    }
+
+    struct r_chan_t {
+        id  : id_t           ,
+        data: data_t         ,
+        resp: axi_pkg::resp_t,
+        last: logic          ,
+        user: user_t         ,
+    }
+
+    struct req_t {
+        aw      : aw_chan_t,
+        aw_valid: logic    ,
+        w       : w_chan_t ,
+        w_valid : logic    ,
+        b_ready : logic    ,
+        ar      : ar_chan_t,
+        ar_valid: logic    ,
+        r_ready : logic    ,
+    }
+
+    struct rsp_t {
+        aw_ready: logic   ,
+        ar_ready: logic   ,
+        w_ready : logic   ,
+        b_valid : logic   ,
+        b       : b_chan_t,
+        r_valid : logic   ,
+        r       : r_chan_t,
+    }
+}

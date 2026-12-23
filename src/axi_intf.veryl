@@ -1,0 +1,220 @@
+// Copyright (c) 2014-2018 ETH Zurich, University of Bologna
+//
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Fabian Schuiki <fschuiki@iis.ee.ethz.ch>
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_intf.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+interface AXI_BUS #(
+    param AXI_ADDR_WIDTH: u32 = 64,
+    param AXI_DATA_WIDTH: u32 = 64,
+    param AXI_ID_WIDTH  : u32 = 4 ,
+    param AXI_USER_WIDTH: u32 = 1 ,
+) {
+    const AXI_STRB_WIDTH: u32 = AXI_DATA_WIDTH / 8;
+
+    type id_t   = logic<AXI_ID_WIDTH>  ;
+    type addr_t = logic<AXI_ADDR_WIDTH>;
+    type data_t = logic<AXI_DATA_WIDTH>;
+    type strb_t = logic<AXI_STRB_WIDTH>;
+    type user_t = logic<AXI_USER_WIDTH>;
+
+    var aw_id    : id_t             ;
+    var aw_addr  : addr_t           ;
+    var aw_len   : axi_pkg::len_t   ;
+    var aw_size  : axi_pkg::size_t  ;
+    var aw_burst : axi_pkg::burst_t ;
+    var aw_lock  : logic            ;
+    var aw_cache : axi_pkg::cache_t ;
+    var aw_prot  : axi_pkg::prot_t  ;
+    var aw_qos   : axi_pkg::qos_t   ;
+    var aw_region: axi_pkg::region_t;
+    var aw_atop  : axi_pkg::atop_t  ;
+    var aw_user  : user_t           ;
+    var aw_valid : logic            ;
+    var aw_ready : logic            ;
+    var w_data   : data_t           ;
+    var w_strb   : strb_t           ;
+    var w_last   : logic            ;
+    var w_user   : user_t           ;
+    var w_valid  : logic            ;
+    var w_ready  : logic            ;
+    var b_id     : id_t             ;
+    var b_resp   : axi_pkg::resp_t  ;
+    var b_user   : user_t           ;
+    var b_valid  : logic            ;
+    var b_ready  : logic            ;
+    var ar_id    : id_t             ;
+    var ar_addr  : addr_t           ;
+    var ar_len   : axi_pkg::len_t   ;
+    var ar_size  : axi_pkg::size_t  ;
+    var ar_burst : axi_pkg::burst_t ;
+    var ar_lock  : logic            ;
+    var ar_cache : axi_pkg::cache_t ;
+    var ar_prot  : axi_pkg::prot_t  ;
+    var ar_qos   : axi_pkg::qos_t   ;
+    var ar_region: axi_pkg::region_t;
+    var ar_user  : user_t           ;
+    var ar_valid : logic            ;
+    var ar_ready : logic            ;
+    var r_id     : id_t             ;
+    var r_data   : data_t           ;
+    var r_resp   : axi_pkg::resp_t  ;
+    var r_last   : logic            ;
+    var r_user   : user_t           ;
+    var r_valid  : logic            ;
+    var r_ready  : logic            ;
+
+    modport Master {
+        aw_id    : output,
+        aw_addr  : output,
+        aw_len   : output,
+        aw_size  : output,
+        aw_burst : output,
+        aw_lock  : output,
+        aw_cache : output,
+        aw_prot  : output,
+        aw_qos   : output,
+        aw_region: output,
+        aw_atop  : output,
+        aw_user  : output,
+        aw_valid : output,
+        aw_ready : input ,
+        w_data   : output,
+        w_strb   : output,
+        w_last   : output,
+        w_user   : output,
+        w_valid  : output,
+        w_ready  : input ,
+        b_id     : input ,
+        b_resp   : input ,
+        b_user   : input ,
+        b_valid  : input ,
+        b_ready  : output,
+        ar_id    : output,
+        ar_addr  : output,
+        ar_len   : output,
+        ar_size  : output,
+        ar_burst : output,
+        ar_lock  : output,
+        ar_cache : output,
+        ar_prot  : output,
+        ar_qos   : output,
+        ar_region: output,
+        ar_user  : output,
+        ar_valid : output,
+        ar_ready : input ,
+        r_id     : input ,
+        r_data   : input ,
+        r_resp   : input ,
+        r_last   : input ,
+        r_user   : input ,
+        r_valid  : input ,
+        r_ready  : output,
+    }
+
+    modport Slave {
+        aw_id    : input ,
+        aw_addr  : input ,
+        aw_len   : input ,
+        aw_size  : input ,
+        aw_burst : input ,
+        aw_lock  : input ,
+        aw_cache : input ,
+        aw_prot  : input ,
+        aw_qos   : input ,
+        aw_region: input ,
+        aw_atop  : input ,
+        aw_user  : input ,
+        aw_valid : input ,
+        aw_ready : output,
+        w_data   : input ,
+        w_strb   : input ,
+        w_last   : input ,
+        w_user   : input ,
+        w_valid  : input ,
+        w_ready  : output,
+        b_id     : output,
+        b_resp   : output,
+        b_user   : output,
+        b_valid  : output,
+        b_ready  : input ,
+        ar_id    : input ,
+        ar_addr  : input ,
+        ar_len   : input ,
+        ar_size  : input ,
+        ar_burst : input ,
+        ar_lock  : input ,
+        ar_cache : input ,
+        ar_prot  : input ,
+        ar_qos   : input ,
+        ar_region: input ,
+        ar_user  : input ,
+        ar_valid : input ,
+        ar_ready : output,
+        r_id     : output,
+        r_data   : output,
+        r_resp   : output,
+        r_last   : output,
+        r_user   : output,
+        r_valid  : output,
+        r_ready  : input ,
+    }
+
+    modport Monitor {
+        aw_id    : input,
+        aw_addr  : input,
+        aw_len   : input,
+        aw_size  : input,
+        aw_burst : input,
+        aw_lock  : input,
+        aw_cache : input,
+        aw_prot  : input,
+        aw_qos   : input,
+        aw_region: input,
+        aw_atop  : input,
+        aw_user  : input,
+        aw_valid : input,
+        aw_ready : input,
+        w_data   : input,
+        w_strb   : input,
+        w_last   : input,
+        w_user   : input,
+        w_valid  : input,
+        w_ready  : input,
+        b_id     : input,
+        b_resp   : input,
+        b_user   : input,
+        b_valid  : input,
+        b_ready  : input,
+        ar_id    : input,
+        ar_addr  : input,
+        ar_len   : input,
+        ar_size  : input,
+        ar_burst : input,
+        ar_lock  : input,
+        ar_cache : input,
+        ar_prot  : input,
+        ar_qos   : input,
+        ar_region: input,
+        ar_user  : input,
+        ar_valid : input,
+        ar_ready : input,
+        r_id     : input,
+        r_data   : input,
+        r_resp   : input,
+        r_last   : input,
+        r_user   : input,
+        r_valid  : input,
+        r_ready  : input,
+    }
+}

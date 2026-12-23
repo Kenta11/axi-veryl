@@ -1,0 +1,191 @@
+// Copyright (c) 2019 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Michael Rogenmoser <michaero@iis.ee.ethz.ch>
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Thomas Benz <tbenz@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_demux.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_demux #(
+    param AxiIdWidth : u32  = 32'd0                                                ,
+    param AtopSupport: bit  = 1'b1                                                 ,
+    param aw_chan_t  : type = axi_default_pkg::aw_chan_t                           ,
+    param w_chan_t   : type = axi_default_pkg::w_chan_t                            ,
+    param b_chan_t   : type = axi_default_pkg::b_chan_t                            ,
+    param ar_chan_t  : type = axi_default_pkg::ar_chan_t                           ,
+    param r_chan_t   : type = axi_default_pkg::r_chan_t                            ,
+    param axi_req_t  : type = axi_default_pkg::req_t                               ,
+    param axi_resp_t : type = axi_default_pkg::rsp_t                               ,
+    param NoMstPorts : u32  = 32'd1                                                ,
+    param MaxTrans   : u32  = 32'd8                                                ,
+    param AxiLookBits: u32  = 32'd3                                                ,
+    param UniqueIds  : bit  = 1'b0                                                 ,
+    param SpillAw    : bit  = 1'b1                                                 ,
+    param SpillW     : bit  = 1'b0                                                 ,
+    param SpillB     : bit  = 1'b0                                                 ,
+    param SpillAr    : bit  = 1'b1                                                 ,
+    param SpillR     : bit  = 1'b0                                                 ,
+    param SelectWidth: u32  = if (NoMstPorts >: 32'd1) ? $clog2(NoMstPorts) : 32'd1,
+    param select_t   : type = logic<SelectWidth>                                   ,
+) (
+    clk_i          : input  clock                 ,
+    rst_ni         : input  reset                 ,
+    slv_req_i      : input  axi_req_t             ,
+    slv_aw_select_i: input  select_t              ,
+    slv_ar_select_i: input  select_t              ,
+    slv_resp_o     : output axi_resp_t            ,
+    mst_reqs_o     : output axi_req_t <NoMstPorts>,
+    mst_resps_i    : input  axi_resp_t<NoMstPorts>,
+) {
+    var slv_req_cut : axi_req_t ;
+    var slv_resp_cut: axi_resp_t;
+
+    var slv_aw_ready_chan: logic;
+    var slv_aw_ready_sel : logic;
+    var slv_aw_valid_chan: logic;
+    var slv_aw_valid_sel : logic;
+
+    var slv_ar_ready_chan: logic;
+    var slv_ar_ready_sel : logic;
+    var slv_ar_valid_chan: logic;
+    var slv_ar_valid_sel : logic;
+
+    var slv_aw_select: select_t;
+    var slv_ar_select: select_t;
+
+    inst i_aw_spill_reg: common_cells::cc_spill_register #(
+        data_t: aw_chan_t,
+        Bypass: ~SpillAw ,
+    ) (
+        clk_i                         ,
+        rst_ni                        ,
+        clr_i  : 1'b0                 ,
+        valid_i: slv_req_i.aw_valid   ,
+        ready_o: slv_aw_ready_chan    ,
+        data_i : slv_req_i.aw         ,
+        valid_o: slv_aw_valid_chan    ,
+        ready_i: slv_resp_cut.aw_ready,
+        data_o : slv_req_cut.aw       ,
+    );
+    inst i_aw_select_spill_reg: common_cells::cc_spill_register #(
+        data_t: select_t,
+        Bypass: ~SpillAw,
+    ) (
+        clk_i                         ,
+        rst_ni                        ,
+        clr_i  : 1'b0                 ,
+        valid_i: slv_req_i.aw_valid   ,
+        ready_o: slv_aw_ready_sel     ,
+        data_i : slv_aw_select_i      ,
+        valid_o: slv_aw_valid_sel     ,
+        ready_i: slv_resp_cut.aw_ready,
+        data_o : slv_aw_select        ,
+    );
+
+    assign slv_resp_o.aw_ready  = slv_aw_ready_chan & slv_aw_ready_sel;
+    assign slv_req_cut.aw_valid = slv_aw_valid_chan & slv_aw_valid_sel;
+
+    inst i_w_spill_reg: common_cells::cc_spill_register #(
+        data_t: w_chan_t,
+        Bypass: ~SpillW ,
+    ) (
+        clk_i                        ,
+        rst_ni                       ,
+        clr_i  : 1'b0                ,
+        valid_i: slv_req_i.w_valid   ,
+        ready_o: slv_resp_o.w_ready  ,
+        data_i : slv_req_i.w         ,
+        valid_o: slv_req_cut.w_valid ,
+        ready_i: slv_resp_cut.w_ready,
+        data_o : slv_req_cut.w       ,
+    );
+    inst i_ar_spill_reg: common_cells::cc_spill_register #(
+        data_t: ar_chan_t,
+        Bypass: ~SpillAr ,
+    ) (
+        clk_i                         ,
+        rst_ni                        ,
+        clr_i  : 1'b0                 ,
+        valid_i: slv_req_i.ar_valid   ,
+        ready_o: slv_ar_ready_chan    ,
+        data_i : slv_req_i.ar         ,
+        valid_o: slv_ar_valid_chan    ,
+        ready_i: slv_resp_cut.ar_ready,
+        data_o : slv_req_cut.ar       ,
+    );
+    inst i_ar_sel_spill_reg: common_cells::cc_spill_register #(
+        data_t: select_t,
+        Bypass: ~SpillAr,
+    ) (
+        clk_i                         ,
+        rst_ni                        ,
+        clr_i  : 1'b0                 ,
+        valid_i: slv_req_i.ar_valid   ,
+        ready_o: slv_ar_ready_sel     ,
+        data_i : slv_ar_select_i      ,
+        valid_o: slv_ar_valid_sel     ,
+        ready_i: slv_resp_cut.ar_ready,
+        data_o : slv_ar_select        ,
+    );
+
+    assign slv_resp_o.ar_ready  = slv_ar_ready_chan & slv_ar_ready_sel;
+    assign slv_req_cut.ar_valid = slv_ar_valid_chan & slv_ar_valid_sel;
+
+    inst i_b_spill_reg: common_cells::cc_spill_register #(
+        data_t: b_chan_t,
+        Bypass: ~SpillB ,
+    ) (
+        clk_i                        ,
+        rst_ni                       ,
+        clr_i  : 1'b0                ,
+        valid_i: slv_resp_cut.b_valid,
+        ready_o: slv_req_cut.b_ready ,
+        data_i : slv_resp_cut.b      ,
+        valid_o: slv_resp_o.b_valid  ,
+        ready_i: slv_req_i.b_ready   ,
+        data_o : slv_resp_o.b        ,
+    );
+    inst i_r_spill_reg: common_cells::cc_spill_register #(
+        data_t: r_chan_t,
+        Bypass: ~SpillR ,
+    ) (
+        clk_i                        ,
+        rst_ni                       ,
+        clr_i  : 1'b0                ,
+        valid_i: slv_resp_cut.r_valid,
+        ready_o: slv_req_cut.r_ready ,
+        data_i : slv_resp_cut.r      ,
+        valid_o: slv_resp_o.r_valid  ,
+        ready_i: slv_req_i.r_ready   ,
+        data_o : slv_resp_o.r        ,
+    );
+
+    inst i_demux_simple: axi_demux_simple #(
+        AxiIdWidth : AxiIdWidth ,
+        AtopSupport: AtopSupport,
+        axi_req_t  : axi_req_t  ,
+        axi_resp_t : axi_resp_t ,
+        NoMstPorts : NoMstPorts ,
+        MaxTrans   : MaxTrans   ,
+        AxiLookBits: AxiLookBits,
+        UniqueIds  : UniqueIds  ,
+    ) (
+        clk_i                         ,
+        rst_ni                        ,
+        slv_req_i      : slv_req_cut  ,
+        slv_aw_select_i: slv_aw_select,
+        slv_ar_select_i: slv_ar_select,
+        slv_resp_o     : slv_resp_cut ,
+        mst_reqs_o     : mst_reqs_o   ,
+        mst_resps_i    : mst_resps_i  ,
+    );
+}

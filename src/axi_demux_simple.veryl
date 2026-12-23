@@ -1,0 +1,380 @@
+// Copyright (c) 2019 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Michael Rogenmoser <michaero@iis.ee.ethz.ch>
+// - Thomas Benz <tbenz@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_demux_simple.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_demux_simple #(
+    param AxiIdWidth : u32  = 32'd0                                                ,
+    param AtopSupport: bit  = 1'b1                                                 ,
+    param axi_req_t  : type = axi_default_pkg::req_t                               ,
+    param axi_resp_t : type = axi_default_pkg::rsp_t                               ,
+    param NoMstPorts : u32  = 32'd1                                                ,
+    param MaxTrans   : u32  = 32'd8                                                ,
+    param AxiLookBits: u32  = 32'd3                                                ,
+    param UniqueIds  : bit  = 1'b0                                                 ,
+    param SelectWidth: u32  = if (NoMstPorts >: 32'd1) ? $clog2(NoMstPorts) : 32'd1,
+    param select_t   : type = logic<SelectWidth>                                   ,
+) (
+    clk_i          : input  clock                 ,
+    rst_ni         : input  reset                 ,
+    slv_req_i      : input  axi_req_t             ,
+    slv_aw_select_i: input  select_t              ,
+    slv_ar_select_i: input  select_t              ,
+    slv_resp_o     : output axi_resp_t            ,
+    mst_reqs_o     : output axi_req_t <NoMstPorts>,
+    mst_resps_i    : input  axi_resp_t<NoMstPorts>,
+) {
+    const IdCounterWidth: u32                   = common_cells::cc_pkg::idx_width(MaxTrans);
+    type id_cnt_t       = logic<IdCounterWidth>;
+
+    if NoMstPorts == 32'h1 :gen_no_demux {
+        assign mst_reqs_o[0].aw.id     = slv_req_i.aw.id;
+        assign mst_reqs_o[0].aw.addr   = slv_req_i.aw.addr;
+        assign mst_reqs_o[0].aw.len    = slv_req_i.aw.len;
+        assign mst_reqs_o[0].aw.size   = slv_req_i.aw.size;
+        assign mst_reqs_o[0].aw.burst  = slv_req_i.aw.burst;
+        assign mst_reqs_o[0].aw.lock   = slv_req_i.aw.lock;
+        assign mst_reqs_o[0].aw.cache  = slv_req_i.aw.cache;
+        assign mst_reqs_o[0].aw.prot   = slv_req_i.aw.prot;
+        assign mst_reqs_o[0].aw.qos    = slv_req_i.aw.qos;
+        assign mst_reqs_o[0].aw.region = slv_req_i.aw.region;
+        assign mst_reqs_o[0].aw.atop   = slv_req_i.aw.atop;
+        assign mst_reqs_o[0].aw.user   = slv_req_i.aw.user;
+        assign mst_reqs_o[0].aw_valid  = slv_req_i.aw_valid;
+        assign mst_reqs_o[0].w.data    = slv_req_i.w.data;
+        assign mst_reqs_o[0].w.strb    = slv_req_i.w.strb;
+        assign mst_reqs_o[0].w.last    = slv_req_i.w.last;
+        assign mst_reqs_o[0].w.user    = slv_req_i.w.user;
+        assign mst_reqs_o[0].w_valid   = slv_req_i.w_valid;
+        assign mst_reqs_o[0].b_ready   = slv_req_i.b_ready;
+        assign mst_reqs_o[0].ar.id     = slv_req_i.ar.id;
+        assign mst_reqs_o[0].ar.addr   = slv_req_i.ar.addr;
+        assign mst_reqs_o[0].ar.len    = slv_req_i.ar.len;
+        assign mst_reqs_o[0].ar.size   = slv_req_i.ar.size;
+        assign mst_reqs_o[0].ar.burst  = slv_req_i.ar.burst;
+        assign mst_reqs_o[0].ar.lock   = slv_req_i.ar.lock;
+        assign mst_reqs_o[0].ar.cache  = slv_req_i.ar.cache;
+        assign mst_reqs_o[0].ar.prot   = slv_req_i.ar.prot;
+        assign mst_reqs_o[0].ar.qos    = slv_req_i.ar.qos;
+        assign mst_reqs_o[0].ar.region = slv_req_i.ar.region;
+        assign mst_reqs_o[0].ar.user   = slv_req_i.ar.user;
+        assign mst_reqs_o[0].ar_valid  = slv_req_i.ar_valid;
+        assign mst_reqs_o[0].r_ready   = slv_req_i.r_ready;
+        assign slv_resp_o.aw_ready     = mst_resps_i[0].aw_ready;
+        assign slv_resp_o.ar_ready     = mst_resps_i[0].ar_ready;
+        assign slv_resp_o.w_ready      = mst_resps_i[0].w_ready;
+        assign slv_resp_o.b_valid      = mst_resps_i[0].b_valid;
+        assign slv_resp_o.b.id         = mst_resps_i[0].b.id;
+        assign slv_resp_o.b.resp       = mst_resps_i[0].b.resp;
+        assign slv_resp_o.b.user       = mst_resps_i[0].b.user;
+        assign slv_resp_o.r_valid      = mst_resps_i[0].r_valid;
+        assign slv_resp_o.r.id         = mst_resps_i[0].r.id;
+        assign slv_resp_o.r.data       = mst_resps_i[0].r.data;
+        assign slv_resp_o.r.resp       = mst_resps_i[0].r.resp;
+        assign slv_resp_o.r.last       = mst_resps_i[0].r.last;
+        assign slv_resp_o.r.user       = mst_resps_i[0].r.user;
+    } else {
+        var lock_aw_valid_d   : logic               ;
+        var lock_aw_valid_q   : logic               ;
+        var load_aw_lock      : logic               ;
+        var aw_valid          : logic               ;
+        var aw_ready          : logic               ;
+        var lookup_aw_select  : select_t            ;
+        var aw_select_occupied: logic               ;
+        var aw_id_cnt_full    : logic               ;
+        var atop_inject       : logic               ;
+        var w_select          : select_t            ;
+        var w_select_q        : select_t            ;
+        var w_select_valid    : logic               ;
+        var w_open            : id_cnt_t            ;
+        var w_cnt_up          : logic               ;
+        var w_cnt_down        : logic               ;
+        var mst_b_valids      : logic   <NoMstPorts>;
+        var mst_b_readies     : logic   <NoMstPorts>;
+        var lookup_ar_select  : select_t            ;
+        var ar_select_occupied: logic               ;
+        var ar_id_cnt_full    : logic               ;
+        var ar_push           : logic               ;
+        var lock_ar_valid_d   : logic               ;
+        var lock_ar_valid_q   : logic               ;
+        var load_ar_lock      : logic               ;
+        var ar_valid          : logic               ;
+        var ar_ready          : logic               ;
+        var mst_r_valids      : logic   <NoMstPorts>;
+        var mst_r_readies     : logic   <NoMstPorts>;
+
+        always_comb {
+            slv_resp_o.aw_ready = 1'b0;
+            aw_valid            = 1'b0;
+            lock_aw_valid_d     = lock_aw_valid_q;
+            load_aw_lock        = 1'b0;
+            w_cnt_up            = 1'b0;
+            atop_inject         = 1'b0;
+            if lock_aw_valid_q {
+                aw_valid = 1'b1;
+                if aw_ready {
+                    slv_resp_o.aw_ready = 1'b1;
+                    lock_aw_valid_d     = 1'b0;
+                    load_aw_lock        = 1'b1;
+                    atop_inject         = slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] & AtopSupport;
+                }
+            } else {
+                if !aw_id_cnt_full && (w_open != {1'b1 repeat IdCounterWidth})
+                    && (!(ar_id_cnt_full && slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP]) || !AtopSupport) {
+                    if slv_req_i.aw_valid && ((w_open == '0) || (w_select == slv_aw_select_i))
+                        && (!aw_select_occupied || (slv_aw_select_i == lookup_aw_select)) {
+                        aw_valid = 1'b1;
+                        w_cnt_up = 1'b1;
+                        if aw_ready {
+                            slv_resp_o.aw_ready = 1'b1;
+                            atop_inject         = slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] & AtopSupport;
+                        } else {
+                            lock_aw_valid_d = 1'b1;
+                            load_aw_lock    = 1'b1;
+                        }
+                    }
+                }
+            }
+        }
+
+        always_ff (clk_i, rst_ni) {
+            if_reset {
+                lock_aw_valid_q = '0;
+            } else if load_aw_lock {
+                lock_aw_valid_q = lock_aw_valid_d;
+            }
+        }
+
+        if UniqueIds :gen_unique_ids_aw {
+            assign lookup_aw_select   = slv_aw_select_i;
+            assign aw_select_occupied = 1'b0;
+            assign aw_id_cnt_full     = 1'b0;
+        } else {
+            inst i_aw_id_counter: axi_demux_id_counters #(
+                AxiIdBits        : AxiLookBits   ,
+                CounterWidth     : IdCounterWidth,
+                mst_port_select_t: select_t      ,
+            ) (
+                clk_i                       : clk_i                                 ,
+                rst_ni                      : rst_ni                                ,
+                lookup_axi_id_i             : slv_req_i.aw.id[0+:AxiLookBits]       ,
+                lookup_mst_select_o         : lookup_aw_select                      ,
+                lookup_mst_select_occupied_o: aw_select_occupied                    ,
+                full_o                      : aw_id_cnt_full                        ,
+                inject_axi_id_i             : '0                                    ,
+                inject_i                    : 1'b0                                  ,
+                push_axi_id_i               : slv_req_i.aw.id[0+:AxiLookBits]       ,
+                push_mst_select_i           : slv_aw_select_i                       ,
+                push_i                      : w_cnt_up                              ,
+                pop_axi_id_i                : slv_resp_o.b.id[0+:AxiLookBits]       ,
+                pop_i                       : slv_resp_o.b_valid & slv_req_i.b_ready,
+                any_outstanding_trx_o       : _                                     ,
+            );
+        }
+
+        inst i_counter_open_w: common_cells::cc_counter #(
+            Width         : IdCounterWidth,
+            StickyOverflow: 1'b0          ,
+        ) (
+            clk_i                            ,
+            rst_ni                           ,
+            clr_i     : 1'b0                 ,
+            en_i      : w_cnt_up ^ w_cnt_down,
+            load_i    : 1'b0                 ,
+            down_i    : w_cnt_down           ,
+            d_i       : '0                   ,
+            q_o       : w_open               ,
+            overflow_o: _                    ,
+        );
+
+        always_ff (clk_i, rst_ni) {
+            if_reset {
+                w_select_q = 0 as select_t;
+            } else if w_cnt_up {
+                w_select_q = slv_aw_select_i;
+            }
+        }
+        assign w_select       = if (|w_open) ? w_select_q : slv_aw_select_i;
+        assign w_select_valid = w_cnt_up | (|w_open);
+
+        var b_idx: logic<common_cells::cc_pkg::idx_width(NoMstPorts)>;
+
+        inst i_b_mux: common_cells::cc_rr_arb_tree #(
+            NumIn    : NoMstPorts,
+            data_t   : logic     ,
+            AxiVldRdy: 1'b1      ,
+            LockIn   : 1'b1      ,
+        ) (
+            clk_i : clk_i             ,
+            rst_ni: rst_ni            ,
+            clr_i : 1'b0              ,
+            rr_i  : '0                ,
+            req_i : mst_b_valids      ,
+            gnt_o : mst_b_readies     ,
+            data_i: '0                ,
+            gnt_i : slv_req_i.b_ready ,
+            req_o : slv_resp_o.b_valid,
+            data_o: _                 ,
+            idx_o : b_idx             ,
+        );
+
+        always_comb {
+            if slv_resp_o.b_valid {
+                slv_resp_o.b.id   = mst_resps_i[b_idx].b.id;
+                slv_resp_o.b.resp = mst_resps_i[b_idx].b.resp;
+                slv_resp_o.b.user = mst_resps_i[b_idx].b.user;
+            } else {
+                slv_resp_o.b = '0;
+            }
+        }
+
+        always_comb {
+            slv_resp_o.ar_ready = 1'b0;
+            ar_valid            = 1'b0;
+            lock_ar_valid_d     = lock_ar_valid_q;
+            load_ar_lock        = 1'b0;
+            ar_push             = 1'b0;
+            if lock_ar_valid_q {
+                ar_valid = 1'b1;
+                if ar_ready {
+                    slv_resp_o.ar_ready = 1'b1;
+                    ar_push             = 1'b1;
+                    lock_ar_valid_d     = 1'b0;
+                    load_ar_lock        = 1'b1;
+                }
+            } else {
+                if !ar_id_cnt_full {
+                    if slv_req_i.ar_valid && (!ar_select_occupied || (slv_ar_select_i == lookup_ar_select)) {
+                        ar_valid = 1'b1;
+                        if ar_ready {
+                            slv_resp_o.ar_ready = 1'b1;
+                            ar_push             = 1'b1;
+                        } else {
+                            lock_ar_valid_d = 1'b1;
+                            load_ar_lock    = 1'b1;
+                        }
+                    }
+                }
+            }
+        }
+
+        always_ff (clk_i, rst_ni) {
+            if_reset {
+                lock_ar_valid_q = '0;
+            } else if load_ar_lock {
+                lock_ar_valid_q = lock_ar_valid_d;
+            }
+        }
+
+        if UniqueIds :gen_unique_ids_ar {
+            assign lookup_ar_select   = slv_ar_select_i;
+            assign ar_select_occupied = 1'b0;
+            assign ar_id_cnt_full     = 1'b0;
+        } else {
+            inst i_ar_id_counter: axi_demux_id_counters #(
+                AxiIdBits        : AxiLookBits   ,
+                CounterWidth     : IdCounterWidth,
+                mst_port_select_t: select_t      ,
+            ) (
+                clk_i                       : clk_i                                                     ,
+                rst_ni                      : rst_ni                                                    ,
+                lookup_axi_id_i             : slv_req_i.ar.id[0+:AxiLookBits]                           ,
+                lookup_mst_select_o         : lookup_ar_select                                          ,
+                lookup_mst_select_occupied_o: ar_select_occupied                                        ,
+                full_o                      : ar_id_cnt_full                                            ,
+                inject_axi_id_i             : slv_req_i.aw.id[0+:AxiLookBits]                           ,
+                inject_i                    : atop_inject                                               ,
+                push_axi_id_i               : slv_req_i.ar.id[0+:AxiLookBits]                           ,
+                push_mst_select_i           : slv_ar_select_i                                           ,
+                push_i                      : ar_push                                                   ,
+                pop_axi_id_i                : slv_resp_o.r.id[0+:AxiLookBits]                           ,
+                pop_i                       : slv_resp_o.r_valid & slv_req_i.r_ready & slv_resp_o.r.last,
+                any_outstanding_trx_o       : _                                                         ,
+            );
+        }
+
+        var r_idx: logic<common_cells::cc_pkg::idx_width(NoMstPorts)>;
+
+        inst i_r_mux: common_cells::cc_rr_arb_tree #(
+            NumIn    : NoMstPorts,
+            data_t   : logic     ,
+            AxiVldRdy: 1'b1      ,
+            LockIn   : 1'b1      ,
+        ) (
+            clk_i : clk_i             ,
+            rst_ni: rst_ni            ,
+            clr_i : 1'b0              ,
+            rr_i  : '0                ,
+            req_i : mst_r_valids      ,
+            gnt_o : mst_r_readies     ,
+            data_i: '0                ,
+            gnt_i : slv_req_i.r_ready ,
+            req_o : slv_resp_o.r_valid,
+            data_o: _                 ,
+            idx_o : r_idx             ,
+        );
+
+        always_comb {
+            if slv_resp_o.r_valid {
+                slv_resp_o.r.id   = mst_resps_i[r_idx].r.id;
+                slv_resp_o.r.data = mst_resps_i[r_idx].r.data;
+                slv_resp_o.r.resp = mst_resps_i[r_idx].r.resp;
+                slv_resp_o.r.last = mst_resps_i[r_idx].r.last;
+                slv_resp_o.r.user = mst_resps_i[r_idx].r.user;
+            } else {
+                slv_resp_o.r = '0;
+            }
+        }
+
+        assign ar_ready = ar_valid & mst_resps_i[slv_ar_select_i].ar_ready;
+        assign aw_ready = aw_valid & mst_resps_i[slv_aw_select_i].aw_ready;
+
+        always_comb {
+            mst_reqs_o         = '0;
+            slv_resp_o.w_ready = 1'b0;
+            w_cnt_down         = 1'b0;
+
+            for i in 0..NoMstPorts {
+                mst_reqs_o[i].aw       = slv_req_i.aw;
+                mst_reqs_o[i].aw_valid = 1'b0;
+                if aw_valid && (slv_aw_select_i == i) {
+                    mst_reqs_o[i].aw_valid = 1'b1;
+                }
+
+                mst_reqs_o[i].w       = slv_req_i.w;
+                mst_reqs_o[i].w_valid = 1'b0;
+                if w_select_valid && (w_select == i) {
+                    mst_reqs_o[i].w_valid = slv_req_i.w_valid;
+                    slv_resp_o.w_ready    = mst_resps_i[i].w_ready;
+                    w_cnt_down            = slv_req_i.w_valid & mst_resps_i[i].w_ready & slv_req_i.w.last;
+                }
+
+                mst_reqs_o[i].b_ready = mst_b_readies[i];
+
+                mst_reqs_o[i].ar       = slv_req_i.ar;
+                mst_reqs_o[i].ar_valid = 1'b0;
+                if ar_valid && (slv_ar_select_i == i) {
+                    mst_reqs_o[i].ar_valid = 1'b1;
+                }
+
+                mst_reqs_o[i].r_ready = mst_r_readies[i];
+            }
+        }
+        for i in 0..NoMstPorts :gen_b_channels {
+            assign mst_b_valids[i] = mst_resps_i[i].b_valid;
+            assign mst_r_valids[i] = mst_resps_i[i].r_valid;
+        }
+    }
+}

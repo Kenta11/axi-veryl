@@ -1,0 +1,166 @@
+// Copyright (c) 2020 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_serializer.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_serializer #(
+    param MaxReadTxns : u32  = 32'd1                 ,
+    param MaxWriteTxns: u32  = 32'd1                 ,
+    param AxiIdWidth  : u32  = 32'd1                 ,
+    param axi_req_t   : type = axi_default_pkg::req_t,
+    param axi_resp_t  : type = axi_default_pkg::rsp_t,
+) (
+    clk_i     : input  clock     ,
+    rst_ni    : input  reset     ,
+    slv_req_i : input  axi_req_t ,
+    slv_resp_o: output axi_resp_t,
+    mst_req_o : output axi_req_t ,
+    mst_resp_i: input  axi_resp_t,
+) {
+    type id_t = logic<AxiIdWidth>;
+    enum state_e: logic<2>          {
+        AtopIdle = 2'b00,
+        AtopDrain = 2'b01,
+        AtopExecute = 2'b10,
+    }
+
+    var rd_fifo_full : logic  ;
+    var rd_fifo_empty: logic  ;
+    var rd_fifo_push : logic  ;
+    var rd_fifo_pop  : logic  ;
+    var wr_fifo_full : logic  ;
+    var wr_fifo_empty: logic  ;
+    var wr_fifo_push : logic  ;
+    var wr_fifo_pop  : logic  ;
+    var b_id         : id_t   ;
+    var r_id         : id_t   ;
+    var ar_id        : id_t   ;
+    var state_q      : state_e;
+    var state_d      : state_e;
+
+    always_comb {
+        state_d      = state_q;
+        rd_fifo_push = 1'b0;
+        wr_fifo_push = 1'b0;
+
+        mst_req_o  = slv_req_i;
+        slv_resp_o = mst_resp_i;
+
+        mst_req_o.aw.id = '0;
+        mst_req_o.ar.id = '0;
+
+        ar_id           = slv_req_i.ar.id;
+        slv_resp_o.b.id = b_id;
+        slv_resp_o.r.id = r_id;
+
+        mst_req_o.ar_valid  = 1'b0;
+        slv_resp_o.ar_ready = 1'b0;
+        mst_req_o.aw_valid  = 1'b0;
+        slv_resp_o.aw_ready = 1'b0;
+
+        case state_q {
+            state_e::AtopIdle, state_e::AtopExecute: {
+                if state_q == state_e::AtopExecute {
+                    if (wr_fifo_empty && rd_fifo_empty) || (wr_fifo_pop && rd_fifo_pop)
+                        || (wr_fifo_empty && rd_fifo_pop) || (wr_fifo_pop && rd_fifo_empty) {
+                        state_d = state_e::AtopIdle;
+                    }
+                }
+
+                if (state_q == state_e::AtopIdle) || (state_d == state_e::AtopIdle) {
+                    mst_req_o.ar_valid  = slv_req_i.ar_valid & ~rd_fifo_full;
+                    slv_resp_o.ar_ready = mst_resp_i.ar_ready & ~rd_fifo_full;
+                    rd_fifo_push        = mst_req_o.ar_valid & mst_resp_i.ar_ready;
+                    if slv_req_i.aw_valid {
+                        if slv_req_i.aw.atop[5:4] == axi_pkg::ATOP_NONE {
+                            mst_req_o.aw_valid  = ~wr_fifo_full;
+                            slv_resp_o.aw_ready = mst_resp_i.aw_ready & ~wr_fifo_full;
+                            wr_fifo_push        = mst_req_o.aw_valid & mst_resp_i.aw_ready;
+                        } else {
+                            if !mst_req_o.ar_valid || (mst_req_o.ar_valid && mst_resp_i.ar_ready) {
+                                state_d = state_e::AtopDrain;
+                            }
+                        }
+                    }
+                }
+            }
+            state_e::AtopDrain: {
+                if wr_fifo_empty && rd_fifo_empty {
+                    mst_req_o.aw_valid  = 1'b1;
+                    slv_resp_o.aw_ready = mst_resp_i.aw_ready;
+                    wr_fifo_push        = mst_resp_i.aw_ready;
+                    if slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] {
+                        ar_id        = slv_req_i.aw.id;
+                        rd_fifo_push = mst_resp_i.aw_ready;
+                    }
+                    if mst_resp_i.aw_ready {
+                        state_d = state_e::AtopExecute;
+                    }
+                }
+            }
+            default: {}
+        }
+
+        slv_resp_o.b_valid = mst_resp_i.b_valid & ~wr_fifo_empty;
+        mst_req_o.b_ready  = slv_req_i.b_ready & ~wr_fifo_empty;
+
+        slv_resp_o.r_valid = mst_resp_i.r_valid & ~rd_fifo_empty;
+        mst_req_o.r_ready  = slv_req_i.r_ready & ~rd_fifo_empty;
+    }
+
+    inst i_rd_id_fifo: common_cells::cc_fifo #(
+        FallThrough: 1'b0       ,
+        Depth      : MaxReadTxns,
+        data_t     : id_t       ,
+    ) (
+        clk_i                 ,
+        rst_ni                ,
+        clr_i  : 1'b0         ,
+        flush_i: 1'b0         ,
+        data_i : ar_id        ,
+        push_i : rd_fifo_push ,
+        full_o : rd_fifo_full ,
+        data_o : r_id         ,
+        empty_o: rd_fifo_empty,
+        pop_i  : rd_fifo_pop  ,
+        usage_o: _            ,
+    );
+    assign rd_fifo_pop = slv_resp_o.r_valid & slv_req_i.r_ready & slv_resp_o.r.last;
+
+    inst i_wr_id_fifo: common_cells::cc_fifo #(
+        FallThrough: 1'b0        ,
+        Depth      : MaxWriteTxns,
+        data_t     : id_t        ,
+    ) (
+        clk_i                   ,
+        rst_ni                  ,
+        clr_i  : 1'b0           ,
+        flush_i: 1'b0           ,
+        data_i : slv_req_i.aw.id,
+        push_i : wr_fifo_push   ,
+        full_o : wr_fifo_full   ,
+        data_o : b_id           ,
+        empty_o: wr_fifo_empty  ,
+        pop_i  : wr_fifo_pop    ,
+        usage_o: _              ,
+    );
+    assign wr_fifo_pop = slv_resp_o.b_valid & slv_req_i.b_ready;
+
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            state_q = state_e::AtopIdle;
+        } else {
+            state_q = state_d;
+        }
+    }
+}

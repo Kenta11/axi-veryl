@@ -1,0 +1,226 @@
+// Copyright 2019 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// - Matheus Cavalcante <matheusd@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_err_slv.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_err_slv #(
+    param AxiIdWidth: u32             = 1                     ,
+    param axi_req_t : type            = axi_default_pkg::req_t,
+    param axi_resp_t: type            = axi_default_pkg::rsp_t,
+    param Resp      : axi_pkg::resp_t            = axi_pkg::RESP_DECERR  ,
+    param RespWidth : u32                        = 32'd64                ,
+    param RespData  : logic          <RespWidth> = 64'hCA11AB1EBADCAB1E  ,
+    param ATOPs     : bit                        = 1'b1                  ,
+    param MaxTrans  : u32                        = 1                     ,
+) (
+    clk_i     : input  clock     ,
+    rst_ni    : input  reset     ,
+    slv_req_i : input  axi_req_t ,
+    slv_resp_o: output axi_resp_t,
+) {
+    type id_t = logic<AxiIdWidth>;
+    struct r_data_t {
+        id : id_t          ,
+        len: axi_pkg::len_t,
+    }
+
+    var err_req : axi_req_t ;
+    var err_resp: axi_resp_t;
+
+    if ATOPs :gen_atops {
+        inst i_atop_filter: axi_atop_filter #(
+            AxiIdWidth     : AxiIdWidth,
+            AxiMaxWriteTxns: MaxTrans  ,
+            axi_req_t      : axi_req_t ,
+            axi_resp_t     : axi_resp_t,
+        ) (
+            clk_i                 ,
+            rst_ni                ,
+            slv_req_i : slv_req_i ,
+            slv_resp_o: slv_resp_o,
+            mst_req_o : err_req   ,
+            mst_resp_i: err_resp  ,
+        );
+    } else {
+        assign err_req    = slv_req_i;
+        assign slv_resp_o = err_resp;
+    }
+
+    var w_fifo_full   : logic         ;
+    var w_fifo_empty  : logic         ;
+    var w_fifo_push   : logic         ;
+    var w_fifo_pop    : logic         ;
+    var w_fifo_data   : id_t          ;
+    var b_fifo_full   : logic         ;
+    var b_fifo_empty  : logic         ;
+    var b_fifo_push   : logic         ;
+    var b_fifo_pop    : logic         ;
+    var b_fifo_data   : id_t          ;
+    var r_fifo_inp    : r_data_t      ;
+    var r_fifo_full   : logic         ;
+    var r_fifo_empty  : logic         ;
+    var r_fifo_push   : logic         ;
+    var r_fifo_pop    : logic         ;
+    var r_fifo_data   : r_data_t      ;
+    var r_cnt_clear   : logic         ;
+    var r_cnt_en      : logic         ;
+    var r_cnt_load    : logic         ;
+    var r_current_beat: axi_pkg::len_t;
+    var r_busy_d      : logic         ;
+    var r_busy_q      : logic         ;
+    var r_busy_load   : logic         ;
+
+    assign w_fifo_push       = err_req.aw_valid & ~w_fifo_full;
+    assign err_resp.aw_ready = ~w_fifo_full;
+
+    inst i_w_fifo: common_cells::cc_fifo #(
+        FallThrough: 1'b1    ,
+        Depth      : MaxTrans,
+        data_t     : id_t    ,
+    ) (
+        clk_i  : clk_i        ,
+        rst_ni : rst_ni       ,
+        clr_i  : 1'b0         ,
+        flush_i: 1'b0         ,
+        full_o : w_fifo_full  ,
+        empty_o: w_fifo_empty ,
+        usage_o: _            ,
+        data_i : err_req.aw.id,
+        push_i : w_fifo_push  ,
+        data_o : w_fifo_data  ,
+        pop_i  : w_fifo_pop   ,
+    );
+
+    always_comb {
+        err_resp.w_ready = 1'b0;
+        w_fifo_pop       = 1'b0;
+        b_fifo_push      = 1'b0;
+        if !w_fifo_empty && !b_fifo_full {
+            err_resp.w_ready = 1'b1;
+            if err_req.w_valid && err_req.w.last {
+                w_fifo_pop  = 1'b1;
+                b_fifo_push = 1'b1;
+            }
+        }
+    }
+
+    inst i_b_fifo: common_cells::cc_fifo #(
+        FallThrough: 1'b0,
+        Depth      : 2   ,
+        data_t     : id_t,
+    ) (
+        clk_i  : clk_i       ,
+        rst_ni : rst_ni      ,
+        clr_i  : 1'b0        ,
+        flush_i: 1'b0        ,
+        full_o : b_fifo_full ,
+        empty_o: b_fifo_empty,
+        usage_o: _           ,
+        data_i : w_fifo_data ,
+        push_i : b_fifo_push ,
+        data_o : b_fifo_data ,
+        pop_i  : b_fifo_pop  ,
+    );
+
+    always_comb {
+        b_fifo_pop       = 1'b0;
+        err_resp.b       = '0;
+        err_resp.b.id    = b_fifo_data;
+        err_resp.b.resp  = Resp;
+        err_resp.b_valid = 1'b0;
+        if !b_fifo_empty {
+            err_resp.b_valid = 1'b1;
+            b_fifo_pop       = err_req.b_ready;
+        }
+    }
+
+    assign r_fifo_push       = err_req.ar_valid & ~r_fifo_full;
+    assign err_resp.ar_ready = ~r_fifo_full;
+
+    assign r_fifo_inp.id  = err_req.ar.id;
+    assign r_fifo_inp.len = err_req.ar.len;
+
+    inst i_r_fifo: common_cells::cc_fifo #(
+        FallThrough: 1'b0    ,
+        Depth      : MaxTrans,
+        data_t     : r_data_t,
+    ) (
+        clk_i  : clk_i       ,
+        rst_ni : rst_ni      ,
+        clr_i  : 1'b0        ,
+        flush_i: 1'b0        ,
+        full_o : r_fifo_full ,
+        empty_o: r_fifo_empty,
+        usage_o: _           ,
+        data_i : r_fifo_inp  ,
+        push_i : r_fifo_push ,
+        data_o : r_fifo_data ,
+        pop_i  : r_fifo_pop  ,
+    );
+
+    always_comb {
+        r_busy_d         = r_busy_q;
+        r_busy_load      = 1'b0;
+        r_fifo_pop       = 1'b0;
+        r_cnt_clear      = 1'b0;
+        r_cnt_en         = 1'b0;
+        r_cnt_load       = 1'b0;
+        err_resp.r       = '0;
+        err_resp.r.id    = r_fifo_data.id;
+        err_resp.r.data  = RespData;
+        err_resp.r.resp  = Resp;
+        err_resp.r_valid = 1'b0;
+        if r_busy_q {
+            err_resp.r_valid = 1'b1;
+            err_resp.r.last  = (r_current_beat == '0);
+            if err_req.r_ready {
+                r_cnt_en = 1'b1;
+                if r_current_beat == '0 {
+                    r_busy_d    = 1'b0;
+                    r_busy_load = 1'b1;
+                    r_cnt_clear = 1'b1;
+                    r_fifo_pop  = 1'b1;
+                }
+            }
+        } else {
+            if !r_fifo_empty {
+                r_busy_d    = 1'b1;
+                r_busy_load = 1'b1;
+                r_cnt_load  = 1'b1;
+            }
+        }
+    }
+
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            r_busy_q = '0;
+        } else if r_busy_load {
+            r_busy_q = r_busy_d;
+        }
+    }
+
+    inst i_r_counter: common_cells::cc_counter #(
+        Width: $bits(axi_pkg::len_t),
+    ) (
+        clk_i     : clk_i          ,
+        rst_ni    : rst_ni         ,
+        clr_i     : r_cnt_clear    ,
+        en_i      : r_cnt_en       ,
+        load_i    : r_cnt_load     ,
+        down_i    : 1'b1           ,
+        d_i       : r_fifo_data.len,
+        q_o       : r_current_beat ,
+        overflow_o: _              ,
+    );
+}

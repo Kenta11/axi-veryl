@@ -1,0 +1,91 @@
+// Copyright 2019 ETH Zurich and University of Bologna.
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_id_prepend.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_id_prepend #(
+    param NoBus            : u32  = 1                                    ,
+    param AxiIdWidthSlvPort: u32  = 4                                    ,
+    param AxiIdWidthMstPort: u32  = 6                                    ,
+    param slv_aw_chan_t    : type = axi_default_pkg::aw_chan_t           ,
+    param slv_w_chan_t     : type = logic                                ,
+    param slv_b_chan_t     : type = axi_default_pkg::b_chan_t            ,
+    param slv_ar_chan_t    : type = axi_default_pkg::ar_chan_t           ,
+    param slv_r_chan_t     : type = axi_default_pkg::r_chan_t            ,
+    param mst_aw_chan_t    : type = axi_default_pkg::aw_chan_t           ,
+    param mst_w_chan_t     : type = logic                                ,
+    param mst_b_chan_t     : type = axi_default_pkg::b_chan_t            ,
+    param mst_ar_chan_t    : type = axi_default_pkg::ar_chan_t           ,
+    param mst_r_chan_t     : type = axi_default_pkg::r_chan_t            ,
+    param PreIdWidth       : u32  = AxiIdWidthMstPort - AxiIdWidthSlvPort,
+) (
+    pre_id_i        : input  logic        <if (PreIdWidth == 0) ? 1 : PreIdWidth>,
+    slv_aw_chans_i  : input  slv_aw_chan_t<NoBus>                                ,
+    slv_aw_valids_i : input  logic        <NoBus>                                ,
+    slv_aw_readies_o: output logic        <NoBus>                                ,
+    slv_w_chans_i   : input  slv_w_chan_t <NoBus>                                ,
+    slv_w_valids_i  : input  logic        <NoBus>                                ,
+    slv_w_readies_o : output logic        <NoBus>                                ,
+    slv_b_chans_o   : output slv_b_chan_t <NoBus>                                ,
+    slv_b_valids_o  : output logic        <NoBus>                                ,
+    slv_b_readies_i : input  logic        <NoBus>                                ,
+    slv_ar_chans_i  : input  slv_ar_chan_t<NoBus>                                ,
+    slv_ar_valids_i : input  logic        <NoBus>                                ,
+    slv_ar_readies_o: output logic        <NoBus>                                ,
+    slv_r_chans_o   : output slv_r_chan_t <NoBus>                                ,
+    slv_r_valids_o  : output logic        <NoBus>                                ,
+    slv_r_readies_i : input  logic        <NoBus>                                ,
+    mst_aw_chans_o  : output mst_aw_chan_t<NoBus>                                ,
+    mst_aw_valids_o : output logic        <NoBus>                                ,
+    mst_aw_readies_i: input  logic        <NoBus>                                ,
+    mst_w_chans_o   : output mst_w_chan_t <NoBus>                                ,
+    mst_w_valids_o  : output logic        <NoBus>                                ,
+    mst_w_readies_i : input  logic        <NoBus>                                ,
+    mst_b_chans_i   : input  mst_b_chan_t <NoBus>                                ,
+    mst_b_valids_i  : input  logic        <NoBus>                                ,
+    mst_b_readies_o : output logic        <NoBus>                                ,
+    mst_ar_chans_o  : output mst_ar_chan_t<NoBus>                                ,
+    mst_ar_valids_o : output logic        <NoBus>                                ,
+    mst_ar_readies_i: input  logic        <NoBus>                                ,
+    mst_r_chans_i   : input  mst_r_chan_t <NoBus>                                ,
+    mst_r_valids_i  : input  logic        <NoBus>                                ,
+    mst_r_readies_o : output logic        <NoBus>                                ,
+) {
+    for i in 0..NoBus :gen_id_prepend {
+        if PreIdWidth == 0 :gen_no_prepend {
+            assign mst_aw_chans_o[i] = slv_aw_chans_i[i];
+            assign mst_ar_chans_o[i] = slv_ar_chans_i[i];
+        } else :gen_prepend {
+            always_comb {
+                mst_aw_chans_o[i]    = slv_aw_chans_i[i] as mst_aw_chan_t;
+                mst_ar_chans_o[i]    = slv_ar_chans_i[i] as mst_ar_chan_t;
+                mst_aw_chans_o[i].id = {pre_id_i, slv_aw_chans_i[i].id[AxiIdWidthSlvPort - 1:0]};
+                mst_ar_chans_o[i].id = {pre_id_i, slv_ar_chans_i[i].id[AxiIdWidthSlvPort - 1:0]};
+            }
+        }
+        assign slv_b_chans_o[i] = mst_b_chans_i[i] as slv_b_chan_t;
+        assign slv_r_chans_o[i] = mst_r_chans_i[i] as slv_r_chan_t;
+    }
+
+    assign mst_w_chans_o    = slv_w_chans_i;
+    assign mst_aw_valids_o  = slv_aw_valids_i;
+    assign slv_aw_readies_o = mst_aw_readies_i;
+    assign mst_w_valids_o   = slv_w_valids_i;
+    assign slv_w_readies_o  = mst_w_readies_i;
+    assign slv_b_valids_o   = mst_b_valids_i;
+    assign mst_b_readies_o  = slv_b_readies_i;
+    assign mst_ar_valids_o  = slv_ar_valids_i;
+    assign slv_ar_readies_o = mst_ar_readies_i;
+    assign slv_r_valids_o   = mst_r_valids_i;
+    assign mst_r_readies_o  = slv_r_readies_i;
+}

@@ -1,0 +1,460 @@
+// Copyright (c) 2014-2020 ETH Zurich, University of Bologna
+//
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Florian Zaruba <zarubaf@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_id_remap.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_id_remap #(
+    param AxiSlvPortIdWidth   : u32  = 32'd1                 ,
+    param AxiSlvPortMaxUniqIds: u32  = 32'd1                 ,
+    param AxiMaxTxnsPerId     : u32  = 32'd1                 ,
+    param AxiMstPortIdWidth   : u32  = 32'd1                 ,
+    param slv_req_t           : type = axi_default_pkg::req_t,
+    param slv_resp_t          : type = axi_default_pkg::rsp_t,
+    param mst_req_t           : type = axi_default_pkg::req_t,
+    param mst_resp_t          : type = axi_default_pkg::rsp_t,
+) (
+    clk_i     : input  clock     ,
+    rst_ni    : input  reset     ,
+    slv_req_i : input  slv_req_t ,
+    slv_resp_o: output slv_resp_t,
+    mst_req_o : output mst_req_t ,
+    mst_resp_i: input  mst_resp_t,
+) {
+    assign mst_req_o.aw.addr   = slv_req_i.aw.addr;
+    assign mst_req_o.aw.len    = slv_req_i.aw.len;
+    assign mst_req_o.aw.size   = slv_req_i.aw.size;
+    assign mst_req_o.aw.burst  = slv_req_i.aw.burst;
+    assign mst_req_o.aw.lock   = slv_req_i.aw.lock;
+    assign mst_req_o.aw.cache  = slv_req_i.aw.cache;
+    assign mst_req_o.aw.prot   = slv_req_i.aw.prot;
+    assign mst_req_o.aw.qos    = slv_req_i.aw.qos;
+    assign mst_req_o.aw.region = slv_req_i.aw.region;
+    assign mst_req_o.aw.atop   = slv_req_i.aw.atop;
+    assign mst_req_o.aw.user   = slv_req_i.aw.user;
+
+    assign mst_req_o.w        = slv_req_i.w;
+    assign mst_req_o.w_valid  = slv_req_i.w_valid;
+    assign slv_resp_o.w_ready = mst_resp_i.w_ready;
+
+    assign slv_resp_o.b.resp  = mst_resp_i.b.resp;
+    assign slv_resp_o.b.user  = mst_resp_i.b.user;
+    assign slv_resp_o.b_valid = mst_resp_i.b_valid;
+    assign mst_req_o.b_ready  = slv_req_i.b_ready;
+
+    assign mst_req_o.ar.addr   = slv_req_i.ar.addr;
+    assign mst_req_o.ar.len    = slv_req_i.ar.len;
+    assign mst_req_o.ar.size   = slv_req_i.ar.size;
+    assign mst_req_o.ar.burst  = slv_req_i.ar.burst;
+    assign mst_req_o.ar.lock   = slv_req_i.ar.lock;
+    assign mst_req_o.ar.cache  = slv_req_i.ar.cache;
+    assign mst_req_o.ar.prot   = slv_req_i.ar.prot;
+    assign mst_req_o.ar.qos    = slv_req_i.ar.qos;
+    assign mst_req_o.ar.region = slv_req_i.ar.region;
+    assign mst_req_o.ar.user   = slv_req_i.ar.user;
+
+    assign slv_resp_o.r.data  = mst_resp_i.r.data;
+    assign slv_resp_o.r.resp  = mst_resp_i.r.resp;
+    assign slv_resp_o.r.last  = mst_resp_i.r.last;
+    assign slv_resp_o.r.user  = mst_resp_i.r.user;
+    assign slv_resp_o.r_valid = mst_resp_i.r_valid;
+    assign mst_req_o.r_ready  = slv_req_i.r_ready;
+
+    const IdxWidth        : u32                            = common_cells::cc_pkg::idx_width(AxiSlvPortMaxUniqIds);
+    type field_t          = logic   <AxiSlvPortMaxUniqIds>;
+    type id_inp_t         = logic   <AxiSlvPortIdWidth>   ;
+    type idx_t            = logic   <IdxWidth>            ;
+    var wr_free         : field_t                       ;
+    var rd_free         : field_t                       ;
+    var both_free       : field_t                       ;
+    var rd_push_inp_id  : id_inp_t                      ;
+    var wr_free_oup_id  : idx_t                         ;
+    var rd_free_oup_id  : idx_t                         ;
+    var both_free_oup_id: idx_t                         ;
+    var wr_push_oup_id  : idx_t                         ;
+    var rd_push_oup_id  : idx_t                         ;
+    var wr_exists_id    : idx_t                         ;
+    var rd_exists_id    : idx_t                         ;
+    var wr_exists       : logic                         ;
+    var rd_exists       : logic                         ;
+    var wr_exists_full  : logic                         ;
+    var rd_exists_full  : logic                         ;
+    var wr_full         : logic                         ;
+    var rd_full         : logic                         ;
+    var wr_push         : logic                         ;
+    var rd_push         : logic                         ;
+
+    inst i_wr_table: axi_id_remap_table #(
+        InpIdWidth   : AxiSlvPortIdWidth   ,
+        MaxUniqInpIds: AxiSlvPortMaxUniqIds,
+        MaxTxnsPerId : AxiMaxTxnsPerId     ,
+    ) (
+        clk_i                                                   ,
+        rst_ni                                                  ,
+        free_o         : wr_free                                ,
+        free_oup_id_o  : wr_free_oup_id                         ,
+        full_o         : wr_full                                ,
+        push_i         : wr_push                                ,
+        push_inp_id_i  : slv_req_i.aw.id                        ,
+        push_oup_id_i  : wr_push_oup_id                         ,
+        exists_inp_id_i: slv_req_i.aw.id                        ,
+        exists_o       : wr_exists                              ,
+        exists_oup_id_o: wr_exists_id                           ,
+        exists_full_o  : wr_exists_full                         ,
+        pop_i          : slv_resp_o.b_valid && slv_req_i.b_ready,
+        pop_oup_id_i   : mst_resp_i.b.id[IdxWidth - 1:0]        ,
+        pop_inp_id_o   : slv_resp_o.b.id                        ,
+    );
+    inst i_rd_table: axi_id_remap_table #(
+        InpIdWidth   : AxiSlvPortIdWidth   ,
+        MaxUniqInpIds: AxiSlvPortMaxUniqIds,
+        MaxTxnsPerId : AxiMaxTxnsPerId     ,
+    ) (
+        clk_i                                                                        ,
+        rst_ni                                                                       ,
+        free_o         : rd_free                                                     ,
+        free_oup_id_o  : rd_free_oup_id                                              ,
+        full_o         : rd_full                                                     ,
+        push_i         : rd_push                                                     ,
+        push_inp_id_i  : rd_push_inp_id                                              ,
+        push_oup_id_i  : rd_push_oup_id                                              ,
+        exists_inp_id_i: slv_req_i.ar.id                                             ,
+        exists_o       : rd_exists                                                   ,
+        exists_oup_id_o: rd_exists_id                                                ,
+        exists_full_o  : rd_exists_full                                              ,
+        pop_i          : slv_resp_o.r_valid && slv_req_i.r_ready && slv_resp_o.r.last,
+        pop_oup_id_i   : mst_resp_i.r.id[IdxWidth - 1:0]                             ,
+        pop_inp_id_o   : slv_resp_o.r.id                                             ,
+    );
+    assign both_free = wr_free & rd_free;
+    inst i_lzc: common_cells::cc_lzc #(
+        Width: AxiSlvPortMaxUniqIds                                   ,
+        Mode : common_cells::cc_pkg::lzc_mode_e::LZC_TRAILING_ZERO_CNT,
+    ) (
+        in_i   : both_free       ,
+        cnt_o  : both_free_oup_id,
+        empty_o: _               ,
+    );
+
+    const ZeroWidth: u32 = AxiMstPortIdWidth - IdxWidth;
+    assign mst_req_o.ar.id = {1'b0 repeat ZeroWidth, rd_push_oup_id};
+    assign mst_req_o.aw.id = {1'b0 repeat ZeroWidth, wr_push_oup_id};
+
+    enum state_e: logic<2> {
+        Ready,
+        HoldAR,
+        HoldAW,
+        HoldAx,
+    }
+    var state_d  : state_e;
+    var state_q  : state_e;
+    var ar_id_d  : idx_t  ;
+    var ar_id_q  : idx_t  ;
+    var aw_id_d  : idx_t  ;
+    var aw_id_q  : idx_t  ;
+    var ar_prio_d: logic  ;
+    var ar_prio_q: logic  ;
+    always_comb {
+        mst_req_o.aw_valid  = 1'b0;
+        slv_resp_o.aw_ready = 1'b0;
+        wr_push             = 1'b0;
+        wr_push_oup_id      = '0;
+        mst_req_o.ar_valid  = 1'b0;
+        slv_resp_o.ar_ready = 1'b0;
+        rd_push             = 1'b0;
+        rd_push_inp_id      = '0;
+        rd_push_oup_id      = '0;
+        ar_id_d             = ar_id_q;
+        aw_id_d             = aw_id_q;
+        ar_prio_d           = ar_prio_q;
+        state_d             = state_q;
+
+        case state_q {
+            state_e::Ready: {
+                if slv_req_i.ar_valid {
+                    if (rd_exists && !rd_exists_full) || (!rd_exists && !rd_full) {
+                        rd_push_inp_id     = slv_req_i.ar.id;
+                        rd_push_oup_id     = if rd_exists ? rd_exists_id : rd_free_oup_id;
+                        mst_req_o.ar_valid = 1'b1;
+                        rd_push            = 1'b1;
+                    }
+                }
+
+                if slv_req_i.aw_valid {
+                    if !slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] {
+                        if (wr_exists && !wr_exists_full) || (!wr_exists && !wr_full) {
+                            wr_push_oup_id     = if wr_exists ? wr_exists_id : wr_free_oup_id;
+                            mst_req_o.aw_valid = 1'b1;
+                            wr_push            = 1'b1;
+                        }
+                    } else if !(ar_prio_q && mst_req_o.ar_valid) {
+                        ar_prio_d           = mst_req_o.ar_valid & (|both_free);
+                        mst_req_o.ar_valid  = 1'b0;
+                        slv_resp_o.ar_ready = 1'b0;
+                        rd_push             = 1'b0;
+                        if (|both_free) {
+                            wr_push_oup_id     = both_free_oup_id;
+                            rd_push_inp_id     = slv_req_i.aw.id;
+                            rd_push_oup_id     = both_free_oup_id;
+                            mst_req_o.aw_valid = 1'b1;
+                            rd_push            = 1'b1;
+                            wr_push            = 1'b1;
+                        }
+                    }
+                }
+
+                if mst_req_o.ar_valid {
+                    slv_resp_o.ar_ready = mst_resp_i.ar_ready;
+                    if !mst_resp_i.ar_ready {
+                        ar_id_d = rd_push_oup_id;
+                    }
+                }
+                if mst_req_o.aw_valid {
+                    slv_resp_o.aw_ready = mst_resp_i.aw_ready;
+                    if !mst_resp_i.aw_ready {
+                        aw_id_d = wr_push_oup_id;
+                    }
+                }
+                if {mst_req_o.ar_valid, mst_resp_i.ar_ready, mst_req_o.aw_valid, mst_resp_i.aw_ready} == 4'b1010 {
+                    state_d = state_e::HoldAx;
+                } else if {mst_req_o.ar_valid, mst_resp_i.ar_ready} == 2'b10 {
+                    state_d = state_e::HoldAR;
+                } else if {mst_req_o.aw_valid, mst_resp_i.aw_ready} == 2'b10 {
+                    state_d = state_e::HoldAW;
+                } else {
+                    state_d = state_e::Ready;
+                }
+
+                if mst_req_o.ar_valid && mst_resp_i.ar_ready {
+                    ar_prio_d = 1'b0;
+                }
+            }
+
+            state_e::HoldAR: {
+                if slv_req_i.aw_valid {
+                    if !slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] {
+                        if (wr_exists && !wr_exists_full) || (!wr_exists && !wr_full) {
+                            wr_push_oup_id     = if wr_exists ? wr_exists_id : wr_free_oup_id;
+                            mst_req_o.aw_valid = 1'b1;
+                            wr_push            = 1'b1;
+                        }
+                    }
+                }
+
+                if mst_req_o.aw_valid {
+                    slv_resp_o.aw_ready = mst_resp_i.aw_ready;
+                    if !mst_resp_i.aw_ready {
+                        aw_id_d = wr_push_oup_id;
+                    }
+                }
+
+                rd_push_oup_id      = ar_id_q;
+                mst_req_o.ar_valid  = 1'b1;
+                slv_resp_o.ar_ready = mst_resp_i.ar_ready;
+                if mst_resp_i.ar_ready {
+                    if mst_req_o.aw_valid && !mst_resp_i.aw_ready {
+                        state_d = state_e::HoldAW;
+                    } else {
+                        state_d = state_e::Ready;
+                    }
+                    ar_prio_d = 1'b0;
+                } else {
+                    if mst_req_o.aw_valid && !mst_resp_i.aw_ready {
+                        state_d = state_e::HoldAx;
+                    } else {
+                        state_d = state_e::HoldAR;
+                    }
+                }
+            }
+
+            state_e::HoldAW: {
+                if !slv_req_i.aw.atop[axi_pkg::ATOP_R_RESP] && slv_req_i.ar_valid {
+                    if (rd_exists && !rd_exists_full) || (!rd_exists && !rd_full) {
+                        rd_push_inp_id     = slv_req_i.ar.id;
+                        rd_push_oup_id     = if rd_exists ? rd_exists_id : rd_free_oup_id;
+                        mst_req_o.ar_valid = 1'b1;
+                        rd_push            = 1'b1;
+                    }
+                }
+
+                if mst_req_o.ar_valid {
+                    slv_resp_o.ar_ready = mst_resp_i.ar_ready;
+                    if !mst_resp_i.ar_ready {
+                        ar_id_d = rd_push_oup_id;
+                    }
+                }
+
+                wr_push_oup_id      = aw_id_q;
+                mst_req_o.aw_valid  = 1'b1;
+                slv_resp_o.aw_ready = mst_resp_i.aw_ready;
+                if mst_resp_i.aw_ready {
+                    if mst_req_o.ar_valid && !mst_resp_i.ar_ready {
+                        state_d = state_e::HoldAR;
+                    } else {
+                        state_d = state_e::Ready;
+                    }
+                } else {
+                    if mst_req_o.ar_valid && !mst_resp_i.ar_ready {
+                        state_d = state_e::HoldAx;
+                    } else {
+                        state_d = state_e::HoldAW;
+                    }
+                }
+            }
+
+            state_e::HoldAx: {
+                rd_push_oup_id      = ar_id_q;
+                mst_req_o.ar_valid  = 1'b1;
+                slv_resp_o.ar_ready = mst_resp_i.ar_ready;
+                wr_push_oup_id      = aw_id_q;
+                mst_req_o.aw_valid  = 1'b1;
+                slv_resp_o.aw_ready = mst_resp_i.aw_ready;
+                case {mst_resp_i.ar_ready, mst_resp_i.aw_ready} {
+                    2'b01  : state_d = state_e::HoldAR;
+                    2'b10  : state_d = state_e::HoldAW;
+                    2'b11  : state_d = state_e::Ready;
+                    default: {}
+                }
+                if mst_resp_i.ar_ready {
+                    ar_prio_d = 1'b0;
+                }
+            }
+
+            default: state_d = state_e::Ready;
+        }
+    }
+
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            ar_id_q = '0;
+        } else {
+            ar_id_q = ar_id_d;
+        }
+    }
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            ar_prio_q = 1'b0;
+        } else {
+            ar_prio_q = ar_prio_d;
+        }
+    }
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            aw_id_q = '0;
+        } else {
+            aw_id_q = aw_id_d;
+        }
+    }
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            state_q = state_e::Ready;
+        } else {
+            state_q = state_d;
+        }
+    }
+}
+
+module axi_id_remap_table #(
+    param InpIdWidth   : u32  = 32'd1                                         ,
+    param MaxUniqInpIds: u32  = 32'd1                                         ,
+    param MaxTxnsPerId : u32  = 32'd1                                         ,
+    const id_inp_t     : type = logic<InpIdWidth>                             ,
+    const IdxWidth     : u32  = common_cells::cc_pkg::idx_width(MaxUniqInpIds),
+    const idx_t        : type = logic<IdxWidth>                               ,
+    const field_t      : type = logic<MaxUniqInpIds>                          ,
+) (
+    clk_i          : input  clock   ,
+    rst_ni         : input  reset   ,
+    free_o         : output field_t ,
+    free_oup_id_o  : output idx_t   ,
+    full_o         : output logic   ,
+    push_i         : input  logic   ,
+    push_inp_id_i  : input  id_inp_t,
+    push_oup_id_i  : input  idx_t   ,
+    exists_inp_id_i: input  id_inp_t,
+    exists_o       : output logic   ,
+    exists_oup_id_o: output idx_t   ,
+    exists_full_o  : output logic   ,
+    pop_i          : input  logic   ,
+    pop_oup_id_i   : input  idx_t   ,
+    pop_inp_id_o   : output id_inp_t,
+) {
+    const CntWidth: u32             = $clog2(MaxTxnsPerId + 1);
+    type cnt_t    = logic<CntWidth>;
+
+    struct entry_t {
+        inp_id: id_inp_t,
+        cnt   : cnt_t   ,
+    }
+
+    var table_d: entry_t<MaxUniqInpIds>;
+    var table_q: entry_t<MaxUniqInpIds>;
+
+    for i in 0..MaxUniqInpIds :gen_free_o {
+        assign free_o[i] = table_q[i].cnt == '0;
+    }
+    inst i_lzc_free: common_cells::cc_lzc #(
+        Width: MaxUniqInpIds                                          ,
+        Mode : common_cells::cc_pkg::lzc_mode_e::LZC_TRAILING_ZERO_CNT,
+    ) (
+        in_i   : free_o       ,
+        cnt_o  : free_oup_id_o,
+        empty_o: full_o       ,
+    );
+
+    if MaxUniqInpIds == 1 :gen_pop_for_single_unique_inp_id {
+        assign pop_inp_id_o = table_q[0].inp_id;
+    } else :gen_pop_for_multiple_unique_inp_ids {
+        assign pop_inp_id_o = table_q[pop_oup_id_i].inp_id;
+    }
+
+    var match: field_t;
+    for i in 0..MaxUniqInpIds :gen_match {
+        assign match[i] = table_q[i].cnt >: 0 && table_q[i].inp_id == exists_inp_id_i;
+    }
+    var no_match: logic;
+    inst i_lzc_match: common_cells::cc_lzc #(
+        Width: MaxUniqInpIds                                          ,
+        Mode : common_cells::cc_pkg::lzc_mode_e::LZC_TRAILING_ZERO_CNT,
+    ) (
+        in_i   : match          ,
+        cnt_o  : exists_oup_id_o,
+        empty_o: no_match       ,
+    );
+    assign exists_o = ~no_match;
+    if MaxUniqInpIds == 1 :gen_exists_full_for_single_unique_inp_id {
+        assign exists_full_o = table_q[0].cnt == MaxTxnsPerId;
+    } else :gen_exists_full_for_multiple_unique_inp_ids {
+        assign exists_full_o = table_q[exists_oup_id_o].cnt == MaxTxnsPerId;
+    }
+
+    always_comb {
+        table_d = table_q;
+        if push_i {
+            table_d[push_oup_id_i].inp_id =  push_inp_id_i;
+            table_d[push_oup_id_i].cnt    += 1;
+        }
+        if pop_i {
+            table_d[pop_oup_id_i].cnt -= 1;
+        }
+    }
+
+    always_ff (clk_i, rst_ni) {
+        if_reset {
+            table_q = '0;
+        } else {
+            table_q = table_d;
+        }
+    }
+}

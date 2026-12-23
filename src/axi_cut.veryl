@@ -1,0 +1,114 @@
+// Copyright (c) 2014-2018 ETH Zurich, University of Bologna
+//
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Wolfgang Roenninger <wroennin@iis.ee.ethz.ch>
+// - Fabian Schuiki <fschuiki@iis.ee.ethz.ch>
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_cut.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_cut #(
+    param Bypass    : bit  = 1'b0                  ,
+    param BypassAw  : bit  = Bypass                ,
+    param BypassW   : bit  = Bypass                ,
+    param BypassB   : bit  = Bypass                ,
+    param BypassAr  : bit  = Bypass                ,
+    param BypassR   : bit  = Bypass                ,
+    param aw_chan_t : type = logic                 ,
+    param w_chan_t  : type = logic                 ,
+    param b_chan_t  : type = logic                 ,
+    param ar_chan_t : type = logic                 ,
+    param r_chan_t  : type = logic                 ,
+    param axi_req_t : type = axi_default_pkg::req_t,
+    param axi_resp_t: type = axi_default_pkg::rsp_t,
+) (
+    clk_i     : input  clock     ,
+    rst_ni    : input  reset     ,
+    slv_req_i : input  axi_req_t ,
+    slv_resp_o: output axi_resp_t,
+    mst_req_o : output axi_req_t ,
+    mst_resp_i: input  axi_resp_t,
+) {
+    inst i_reg_aw: common_cells::cc_spill_register #(
+        data_t: aw_chan_t,
+        Bypass: BypassAw ,
+    ) (
+        clk_i  : clk_i              ,
+        rst_ni : rst_ni             ,
+        clr_i  : 1'b0               ,
+        valid_i: slv_req_i.aw_valid ,
+        ready_o: slv_resp_o.aw_ready,
+        data_i : slv_req_i.aw       ,
+        valid_o: mst_req_o.aw_valid ,
+        ready_i: mst_resp_i.aw_ready,
+        data_o : mst_req_o.aw       ,
+    );
+
+    inst i_reg_w: common_cells::cc_spill_register #(
+        data_t: w_chan_t,
+        Bypass: BypassW ,
+    ) (
+        clk_i  : clk_i             ,
+        rst_ni : rst_ni            ,
+        clr_i  : 1'b0              ,
+        valid_i: slv_req_i.w_valid ,
+        ready_o: slv_resp_o.w_ready,
+        data_i : slv_req_i.w       ,
+        valid_o: mst_req_o.w_valid ,
+        ready_i: mst_resp_i.w_ready,
+        data_o : mst_req_o.w       ,
+    );
+
+    inst i_reg_b: common_cells::cc_spill_register #(
+        data_t: b_chan_t,
+        Bypass: BypassB ,
+    ) (
+        clk_i  : clk_i             ,
+        rst_ni : rst_ni            ,
+        clr_i  : 1'b0              ,
+        valid_i: mst_resp_i.b_valid,
+        ready_o: mst_req_o.b_ready ,
+        data_i : mst_resp_i.b      ,
+        valid_o: slv_resp_o.b_valid,
+        ready_i: slv_req_i.b_ready ,
+        data_o : slv_resp_o.b      ,
+    );
+
+    inst i_reg_ar: common_cells::cc_spill_register #(
+        data_t: ar_chan_t,
+        Bypass: BypassAr ,
+    ) (
+        clk_i  : clk_i              ,
+        rst_ni : rst_ni             ,
+        clr_i  : 1'b0               ,
+        valid_i: slv_req_i.ar_valid ,
+        ready_o: slv_resp_o.ar_ready,
+        data_i : slv_req_i.ar       ,
+        valid_o: mst_req_o.ar_valid ,
+        ready_i: mst_resp_i.ar_ready,
+        data_o : mst_req_o.ar       ,
+    );
+
+    inst i_reg_r: common_cells::cc_spill_register #(
+        data_t: r_chan_t,
+        Bypass: BypassR ,
+    ) (
+        clk_i  : clk_i             ,
+        rst_ni : rst_ni            ,
+        clr_i  : 1'b0              ,
+        valid_i: mst_resp_i.r_valid,
+        ready_o: mst_req_o.r_ready ,
+        data_i : mst_resp_i.r      ,
+        valid_o: slv_resp_o.r_valid,
+        ready_i: slv_req_i.r_ready ,
+        data_o : slv_resp_o.r      ,
+    );
+}

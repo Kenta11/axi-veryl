@@ -1,0 +1,523 @@
+// Copyright (c) 2020 ETH Zurich, University of Bologna
+//
+// Copyright and related rights are licensed under the Solderpad Hardware
+// License, Version 0.51 (the "License"); you may not use this file except in
+// compliance with the License.  You may obtain a copy of the License at
+// http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
+// or agreed to in writing, software, hardware and materials distributed under
+// this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+//
+// Authors:
+// - Andreas Kurth <akurth@iis.ee.ethz.ch>
+// - Paul Scheffler <paulsc@iis.ee.ethz.ch>
+// Ported to Veryl from src/axi_id_serialize.sv at pulp-platform/axi@0ccc838fe06aeeb857eb83c6be9a915c4bf99566.
+
+module axi_id_serialize #(
+    param AxiSlvPortIdWidth     : u32  = 32'd1                 ,
+    param AxiSlvPortMaxTxns     : u32  = 32'd1                 ,
+    param AxiMstPortIdWidth     : u32  = 32'd1                 ,
+    param AxiMstPortMaxUniqIds  : u32  = 32'd1                 ,
+    param AxiMstPortMaxTxnsPerId: u32  = 32'd1                 ,
+    param AxiAddrWidth          : u32  = 32'd1                 ,
+    param AxiDataWidth          : u32  = 32'd8                 ,
+    param AxiUserWidth          : u32  = 32'd1                 ,
+    param AtopSupport           : bit  = 1'b1                  ,
+    param slv_req_t             : type = axi_default_pkg::req_t,
+    param slv_resp_t            : type = axi_default_pkg::rsp_t,
+    param mst_req_t             : type = axi_default_pkg::req_t,
+    param mst_resp_t            : type = axi_default_pkg::rsp_t,
+    param MstIdBaseOffset       : u32                                           = 32'd0                 ,
+    param IdMapNumEntries       : u32                                           = 32'd0                 ,
+    param IdMap                 : u32  [axi_pkg::iomsb(IdMapNumEntries) + 1, 2] = '{default: 0}         ,
+) (
+    clk_i     : input  clock     ,
+    rst_ni    : input  reset     ,
+    slv_req_i : input  slv_req_t ,
+    slv_resp_o: output slv_resp_t,
+    mst_req_o : output mst_req_t ,
+    mst_resp_i: input  mst_resp_t,
+) {
+    const SelectWidth: u32                = common_cells::cc_pkg::idx_width(AxiMstPortMaxUniqIds);
+    type select_t    = logic<SelectWidth>;
+
+    const MuxIdWidth: u32 = if (AxiMstPortMaxUniqIds >: 32'd1) ? SelectWidth + 32'd1 : 32'd1;
+
+    type ser_id_t = logic<1>                ;
+    type mux_id_t = logic<MuxIdWidth>       ;
+    type slv_id_t = logic<AxiSlvPortIdWidth>;
+    type mst_id_t = logic<AxiMstPortIdWidth>;
+    type addr_t   = logic<AxiAddrWidth>     ;
+    type data_t   = logic<AxiDataWidth>     ;
+    type strb_t   = logic<AxiDataWidth / 8> ;
+    type user_t   = logic<AxiUserWidth>     ;
+
+    struct w_t {
+        data: data_t,
+        strb: strb_t,
+        last: logic ,
+        user: user_t,
+    }
+
+    struct slv_aw_t {
+        id    : slv_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        atop  : axi_pkg::atop_t  ,
+        user  : user_t           ,
+    }
+    struct slv_b_t {
+        id  : slv_id_t       ,
+        resp: axi_pkg::resp_t,
+        user: user_t         ,
+    }
+    struct slv_ar_t {
+        id    : slv_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        user  : user_t           ,
+    }
+    struct slv_r_t {
+        id  : slv_id_t       ,
+        data: data_t         ,
+        resp: axi_pkg::resp_t,
+        last: logic          ,
+        user: user_t         ,
+    }
+
+    struct ser_aw_t {
+        id    : ser_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        atop  : axi_pkg::atop_t  ,
+        user  : user_t           ,
+    }
+    struct ser_b_t {
+        id  : ser_id_t       ,
+        resp: axi_pkg::resp_t,
+        user: user_t         ,
+    }
+    struct ser_ar_t {
+        id    : ser_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        user  : user_t           ,
+    }
+    struct ser_r_t {
+        id  : ser_id_t       ,
+        data: data_t         ,
+        resp: axi_pkg::resp_t,
+        last: logic          ,
+        user: user_t         ,
+    }
+    struct ser_req_t {
+        aw      : ser_aw_t,
+        aw_valid: logic   ,
+        w       : w_t     ,
+        w_valid : logic   ,
+        b_ready : logic   ,
+        ar      : ser_ar_t,
+        ar_valid: logic   ,
+        r_ready : logic   ,
+    }
+    struct ser_resp_t {
+        aw_ready: logic  ,
+        ar_ready: logic  ,
+        w_ready : logic  ,
+        b_valid : logic  ,
+        b       : ser_b_t,
+        r_valid : logic  ,
+        r       : ser_r_t,
+    }
+
+    struct mux_aw_t {
+        id    : mux_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        atop  : axi_pkg::atop_t  ,
+        user  : user_t           ,
+    }
+    struct mux_b_t {
+        id  : mux_id_t       ,
+        resp: axi_pkg::resp_t,
+        user: user_t         ,
+    }
+    struct mux_ar_t {
+        id    : mux_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        user  : user_t           ,
+    }
+    struct mux_r_t {
+        id  : mux_id_t       ,
+        data: data_t         ,
+        resp: axi_pkg::resp_t,
+        last: logic          ,
+        user: user_t         ,
+    }
+    struct mux_req_t {
+        aw      : mux_aw_t,
+        aw_valid: logic   ,
+        w       : w_t     ,
+        w_valid : logic   ,
+        b_ready : logic   ,
+        ar      : mux_ar_t,
+        ar_valid: logic   ,
+        r_ready : logic   ,
+    }
+    struct mux_resp_t {
+        aw_ready: logic  ,
+        ar_ready: logic  ,
+        w_ready : logic  ,
+        b_valid : logic  ,
+        b       : mux_b_t,
+        r_valid : logic  ,
+        r       : mux_r_t,
+    }
+
+    struct mst_aw_t {
+        id    : mst_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        atop  : axi_pkg::atop_t  ,
+        user  : user_t           ,
+    }
+    struct mst_b_t {
+        id  : mst_id_t       ,
+        resp: axi_pkg::resp_t,
+        user: user_t         ,
+    }
+    struct mst_ar_t {
+        id    : mst_id_t         ,
+        addr  : addr_t           ,
+        len   : axi_pkg::len_t   ,
+        size  : axi_pkg::size_t  ,
+        burst : axi_pkg::burst_t ,
+        lock  : logic            ,
+        cache : axi_pkg::cache_t ,
+        prot  : axi_pkg::prot_t  ,
+        qos   : axi_pkg::qos_t   ,
+        region: axi_pkg::region_t,
+        user  : user_t           ,
+    }
+    struct mst_r_t {
+        id  : mst_id_t       ,
+        data: data_t         ,
+        resp: axi_pkg::resp_t,
+        last: logic          ,
+        user: user_t         ,
+    }
+
+    type slv_id_map_t = mst_id_t<2 ** AxiSlvPortIdWidth>;
+
+    function map_slv_ids () -> slv_id_map_t {
+        var ret: slv_id_map_t;
+        ret = '0;
+        for i in 0..2 ** AxiSlvPortIdWidth {
+            ret[i] = (i + MstIdBaseOffset) % AxiMstPortMaxUniqIds;
+        }
+        for i in 0..IdMapNumEntries {
+            ret[IdMap[i][0]] = IdMap[i][1];
+        }
+        return ret;
+    }
+
+    const SlvIdMap: slv_id_map_t = map_slv_ids();
+
+    var slv_aw_select: select_t;
+    var slv_ar_select: select_t;
+    assign slv_aw_select = SlvIdMap[slv_req_i.aw.id] as select_t;
+    assign slv_ar_select = SlvIdMap[slv_req_i.ar.id] as select_t;
+
+    var to_serializer_reqs : slv_req_t <AxiMstPortMaxUniqIds>;
+    var to_serializer_resps: slv_resp_t<AxiMstPortMaxUniqIds>;
+
+    inst i_axi_demux: axi_demux #(
+        AxiIdWidth : AxiSlvPortIdWidth   ,
+        aw_chan_t  : slv_aw_t            ,
+        w_chan_t   : w_t                 ,
+        b_chan_t   : slv_b_t             ,
+        ar_chan_t  : slv_ar_t            ,
+        r_chan_t   : slv_r_t             ,
+        axi_req_t  : slv_req_t           ,
+        axi_resp_t : slv_resp_t          ,
+        NoMstPorts : AxiMstPortMaxUniqIds,
+        MaxTrans   : AxiSlvPortMaxTxns   ,
+        AxiLookBits: AxiSlvPortIdWidth   ,
+        AtopSupport: AtopSupport         ,
+        SpillAw    : 1'b1                ,
+        SpillW     : 1'b0                ,
+        SpillB     : 1'b0                ,
+        SpillAr    : 1'b1                ,
+        SpillR     : 1'b0                ,
+    ) (
+        clk_i                               ,
+        rst_ni                              ,
+        slv_req_i      : slv_req_i          ,
+        slv_aw_select_i: slv_aw_select      ,
+        slv_ar_select_i: slv_ar_select      ,
+        slv_resp_o     : slv_resp_o         ,
+        mst_reqs_o     : to_serializer_reqs ,
+        mst_resps_i    : to_serializer_resps,
+    );
+
+    var tmp_serializer_reqs  : slv_req_t <AxiMstPortMaxUniqIds>;
+    var tmp_serializer_resps : slv_resp_t<AxiMstPortMaxUniqIds>;
+    var from_serializer_reqs : ser_req_t <AxiMstPortMaxUniqIds>;
+    var from_serializer_resps: ser_resp_t<AxiMstPortMaxUniqIds>;
+
+    for i in 0..AxiMstPortMaxUniqIds :gen_serializers {
+        inst i_axi_serializer: axi_serializer #(
+            MaxReadTxns : AxiMstPortMaxTxnsPerId,
+            MaxWriteTxns: AxiMstPortMaxTxnsPerId,
+            AxiIdWidth  : AxiSlvPortIdWidth     ,
+            axi_req_t   : slv_req_t             ,
+            axi_resp_t  : slv_resp_t            ,
+        ) (
+            clk_i                              ,
+            rst_ni                             ,
+            slv_req_i : to_serializer_reqs[i]  ,
+            slv_resp_o: to_serializer_resps[i] ,
+            mst_req_o : tmp_serializer_reqs[i] ,
+            mst_resp_i: tmp_serializer_resps[i],
+        );
+        always_comb {
+            from_serializer_reqs[i].aw.id     = tmp_serializer_reqs[i].aw.id;
+            from_serializer_reqs[i].aw.addr   = tmp_serializer_reqs[i].aw.addr;
+            from_serializer_reqs[i].aw.len    = tmp_serializer_reqs[i].aw.len;
+            from_serializer_reqs[i].aw.size   = tmp_serializer_reqs[i].aw.size;
+            from_serializer_reqs[i].aw.burst  = tmp_serializer_reqs[i].aw.burst;
+            from_serializer_reqs[i].aw.lock   = tmp_serializer_reqs[i].aw.lock;
+            from_serializer_reqs[i].aw.cache  = tmp_serializer_reqs[i].aw.cache;
+            from_serializer_reqs[i].aw.prot   = tmp_serializer_reqs[i].aw.prot;
+            from_serializer_reqs[i].aw.qos    = tmp_serializer_reqs[i].aw.qos;
+            from_serializer_reqs[i].aw.region = tmp_serializer_reqs[i].aw.region;
+            from_serializer_reqs[i].aw.atop   = tmp_serializer_reqs[i].aw.atop;
+            from_serializer_reqs[i].aw.user   = tmp_serializer_reqs[i].aw.user;
+            from_serializer_reqs[i].aw_valid  = tmp_serializer_reqs[i].aw_valid;
+            from_serializer_reqs[i].w.data    = tmp_serializer_reqs[i].w.data;
+            from_serializer_reqs[i].w.strb    = tmp_serializer_reqs[i].w.strb;
+            from_serializer_reqs[i].w.last    = tmp_serializer_reqs[i].w.last;
+            from_serializer_reqs[i].w.user    = tmp_serializer_reqs[i].w.user;
+            from_serializer_reqs[i].w_valid   = tmp_serializer_reqs[i].w_valid;
+            from_serializer_reqs[i].b_ready   = tmp_serializer_reqs[i].b_ready;
+            from_serializer_reqs[i].ar.id     = tmp_serializer_reqs[i].ar.id;
+            from_serializer_reqs[i].ar.addr   = tmp_serializer_reqs[i].ar.addr;
+            from_serializer_reqs[i].ar.len    = tmp_serializer_reqs[i].ar.len;
+            from_serializer_reqs[i].ar.size   = tmp_serializer_reqs[i].ar.size;
+            from_serializer_reqs[i].ar.burst  = tmp_serializer_reqs[i].ar.burst;
+            from_serializer_reqs[i].ar.lock   = tmp_serializer_reqs[i].ar.lock;
+            from_serializer_reqs[i].ar.cache  = tmp_serializer_reqs[i].ar.cache;
+            from_serializer_reqs[i].ar.prot   = tmp_serializer_reqs[i].ar.prot;
+            from_serializer_reqs[i].ar.qos    = tmp_serializer_reqs[i].ar.qos;
+            from_serializer_reqs[i].ar.region = tmp_serializer_reqs[i].ar.region;
+            from_serializer_reqs[i].ar.user   = tmp_serializer_reqs[i].ar.user;
+            from_serializer_reqs[i].ar_valid  = tmp_serializer_reqs[i].ar_valid;
+            from_serializer_reqs[i].r_ready   = tmp_serializer_reqs[i].r_ready;
+            from_serializer_reqs[i].aw.id     = tmp_serializer_reqs[i].aw.id[0];
+            from_serializer_reqs[i].ar.id     = tmp_serializer_reqs[i].ar.id[0];
+            tmp_serializer_resps[i].aw_ready  = from_serializer_resps[i].aw_ready;
+            tmp_serializer_resps[i].ar_ready  = from_serializer_resps[i].ar_ready;
+            tmp_serializer_resps[i].w_ready   = from_serializer_resps[i].w_ready;
+            tmp_serializer_resps[i].b_valid   = from_serializer_resps[i].b_valid;
+            tmp_serializer_resps[i].b.id      = from_serializer_resps[i].b.id;
+            tmp_serializer_resps[i].b.resp    = from_serializer_resps[i].b.resp;
+            tmp_serializer_resps[i].b.user    = from_serializer_resps[i].b.user;
+            tmp_serializer_resps[i].r_valid   = from_serializer_resps[i].r_valid;
+            tmp_serializer_resps[i].r.id      = from_serializer_resps[i].r.id;
+            tmp_serializer_resps[i].r.data    = from_serializer_resps[i].r.data;
+            tmp_serializer_resps[i].r.resp    = from_serializer_resps[i].r.resp;
+            tmp_serializer_resps[i].r.last    = from_serializer_resps[i].r.last;
+            tmp_serializer_resps[i].r.user    = from_serializer_resps[i].r.user;
+            tmp_serializer_resps[i].b.id      = {1'b0 repeat AxiSlvPortIdWidth - 1, from_serializer_resps[i].b.id};
+            tmp_serializer_resps[i].r.id      = {1'b0 repeat AxiSlvPortIdWidth - 1, from_serializer_resps[i].r.id};
+        }
+    }
+
+    var axi_mux_req : mux_req_t ;
+    var axi_mux_resp: mux_resp_t;
+
+    inst i_axi_mux: axi_mux #(
+        SlvAxiIDWidth: 32'd1                 ,
+        slv_aw_chan_t: ser_aw_t              ,
+        mst_aw_chan_t: mux_aw_t              ,
+        w_chan_t     : w_t                   ,
+        slv_b_chan_t : ser_b_t               ,
+        mst_b_chan_t : mux_b_t               ,
+        slv_ar_chan_t: ser_ar_t              ,
+        mst_ar_chan_t: mux_ar_t              ,
+        slv_r_chan_t : ser_r_t               ,
+        mst_r_chan_t : mux_r_t               ,
+        slv_req_t    : ser_req_t             ,
+        slv_resp_t   : ser_resp_t            ,
+        mst_req_t    : mux_req_t             ,
+        mst_resp_t   : mux_resp_t            ,
+        NoSlvPorts   : AxiMstPortMaxUniqIds  ,
+        MaxWTrans    : AxiMstPortMaxTxnsPerId,
+        FallThrough  : 1'b0                  ,
+        SpillAw      : 1'b1                  ,
+        SpillW       : 1'b0                  ,
+        SpillB       : 1'b0                  ,
+        SpillAr      : 1'b1                  ,
+        SpillR       : 1'b0                  ,
+    ) (
+        clk_i                             ,
+        rst_ni                            ,
+        slv_reqs_i : from_serializer_reqs ,
+        slv_resps_o: from_serializer_resps,
+        mst_req_o  : axi_mux_req          ,
+        mst_resp_i : axi_mux_resp         ,
+    );
+
+    if MuxIdWidth >: 32'd1 :gen_id_shift {
+        always_comb {
+            mst_req_o.aw.id       = axi_mux_req.aw.id;
+            mst_req_o.aw.addr     = axi_mux_req.aw.addr;
+            mst_req_o.aw.len      = axi_mux_req.aw.len;
+            mst_req_o.aw.size     = axi_mux_req.aw.size;
+            mst_req_o.aw.burst    = axi_mux_req.aw.burst;
+            mst_req_o.aw.lock     = axi_mux_req.aw.lock;
+            mst_req_o.aw.cache    = axi_mux_req.aw.cache;
+            mst_req_o.aw.prot     = axi_mux_req.aw.prot;
+            mst_req_o.aw.qos      = axi_mux_req.aw.qos;
+            mst_req_o.aw.region   = axi_mux_req.aw.region;
+            mst_req_o.aw.atop     = axi_mux_req.aw.atop;
+            mst_req_o.aw.user     = axi_mux_req.aw.user;
+            mst_req_o.aw_valid    = axi_mux_req.aw_valid;
+            mst_req_o.w.data      = axi_mux_req.w.data;
+            mst_req_o.w.strb      = axi_mux_req.w.strb;
+            mst_req_o.w.last      = axi_mux_req.w.last;
+            mst_req_o.w.user      = axi_mux_req.w.user;
+            mst_req_o.w_valid     = axi_mux_req.w_valid;
+            mst_req_o.b_ready     = axi_mux_req.b_ready;
+            mst_req_o.ar.id       = axi_mux_req.ar.id;
+            mst_req_o.ar.addr     = axi_mux_req.ar.addr;
+            mst_req_o.ar.len      = axi_mux_req.ar.len;
+            mst_req_o.ar.size     = axi_mux_req.ar.size;
+            mst_req_o.ar.burst    = axi_mux_req.ar.burst;
+            mst_req_o.ar.lock     = axi_mux_req.ar.lock;
+            mst_req_o.ar.cache    = axi_mux_req.ar.cache;
+            mst_req_o.ar.prot     = axi_mux_req.ar.prot;
+            mst_req_o.ar.qos      = axi_mux_req.ar.qos;
+            mst_req_o.ar.region   = axi_mux_req.ar.region;
+            mst_req_o.ar.user     = axi_mux_req.ar.user;
+            mst_req_o.ar_valid    = axi_mux_req.ar_valid;
+            mst_req_o.r_ready     = axi_mux_req.r_ready;
+            mst_req_o.aw.id       = (axi_mux_req.aw.id >> 32'd1) as mst_id_t;
+            mst_req_o.ar.id       = (axi_mux_req.ar.id >> 32'd1) as mst_id_t;
+            axi_mux_resp.aw_ready = mst_resp_i.aw_ready;
+            axi_mux_resp.ar_ready = mst_resp_i.ar_ready;
+            axi_mux_resp.w_ready  = mst_resp_i.w_ready;
+            axi_mux_resp.b_valid  = mst_resp_i.b_valid;
+            axi_mux_resp.b.id     = mst_resp_i.b.id;
+            axi_mux_resp.b.resp   = mst_resp_i.b.resp;
+            axi_mux_resp.b.user   = mst_resp_i.b.user;
+            axi_mux_resp.r_valid  = mst_resp_i.r_valid;
+            axi_mux_resp.r.id     = mst_resp_i.r.id;
+            axi_mux_resp.r.data   = mst_resp_i.r.data;
+            axi_mux_resp.r.resp   = mst_resp_i.r.resp;
+            axi_mux_resp.r.last   = mst_resp_i.r.last;
+            axi_mux_resp.r.user   = mst_resp_i.r.user;
+            axi_mux_resp.b.id     = (mst_resp_i.b.id << 32'd1) as mux_id_t;
+            axi_mux_resp.r.id     = (mst_resp_i.r.id << 32'd1) as mux_id_t;
+        }
+    } else :gen_no_id_shift {
+        inst i_axi_id_prepend: axi_id_prepend #(
+            NoBus            : 32'd1            ,
+            AxiIdWidthSlvPort: MuxIdWidth       ,
+            AxiIdWidthMstPort: AxiMstPortIdWidth,
+            slv_aw_chan_t    : mux_aw_t         ,
+            slv_w_chan_t     : w_t              ,
+            slv_b_chan_t     : mux_b_t          ,
+            slv_ar_chan_t    : mux_ar_t         ,
+            slv_r_chan_t     : mux_r_t          ,
+            mst_aw_chan_t    : mst_aw_t         ,
+            mst_w_chan_t     : w_t              ,
+            mst_b_chan_t     : mst_b_t          ,
+            mst_ar_chan_t    : mst_ar_t         ,
+            mst_r_chan_t     : mst_r_t          ,
+        ) (
+            pre_id_i        : '0                   ,
+            slv_aw_chans_i  : axi_mux_req.aw       ,
+            slv_aw_valids_i : axi_mux_req.aw_valid ,
+            slv_aw_readies_o: axi_mux_resp.aw_ready,
+            slv_w_chans_i   : axi_mux_req.w        ,
+            slv_w_valids_i  : axi_mux_req.w_valid  ,
+            slv_w_readies_o : axi_mux_resp.w_ready ,
+            slv_b_chans_o   : axi_mux_resp.b       ,
+            slv_b_valids_o  : axi_mux_resp.b_valid ,
+            slv_b_readies_i : axi_mux_req.b_ready  ,
+            slv_ar_chans_i  : axi_mux_req.ar       ,
+            slv_ar_valids_i : axi_mux_req.ar_valid ,
+            slv_ar_readies_o: axi_mux_resp.ar_ready,
+            slv_r_chans_o   : axi_mux_resp.r       ,
+            slv_r_valids_o  : axi_mux_resp.r_valid ,
+            slv_r_readies_i : axi_mux_req.r_ready  ,
+            mst_aw_chans_o  : mst_req_o.aw         ,
+            mst_aw_valids_o : mst_req_o.aw_valid   ,
+            mst_aw_readies_i: mst_resp_i.aw_ready  ,
+            mst_w_chans_o   : mst_req_o.w          ,
+            mst_w_valids_o  : mst_req_o.w_valid    ,
+            mst_w_readies_i : mst_resp_i.w_ready   ,
+            mst_b_chans_i   : mst_resp_i.b         ,
+            mst_b_valids_i  : mst_resp_i.b_valid   ,
+            mst_b_readies_o : mst_req_o.b_ready    ,
+            mst_ar_chans_o  : mst_req_o.ar         ,
+            mst_ar_valids_o : mst_req_o.ar_valid   ,
+            mst_ar_readies_i: mst_resp_i.ar_ready  ,
+            mst_r_chans_i   : mst_resp_i.r         ,
+            mst_r_valids_i  : mst_resp_i.r_valid   ,
+            mst_r_readies_o : mst_req_o.r_ready    ,
+        );
+    }
+}
